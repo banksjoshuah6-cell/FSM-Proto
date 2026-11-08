@@ -1,5 +1,5 @@
 import "server-only";
-import { and, asc, desc, eq, isNull, lte } from "drizzle-orm";
+import { and, asc, desc, eq, isNull, lte, ne } from "drizzle-orm";
 import { schema, type Db } from "@/db";
 import type { VisitOutcome, VisitStatus, WorkOrderPriority } from "@/db/schema";
 
@@ -21,7 +21,6 @@ const {
   visitNotes,
   attachments,
   visitSignoffs,
-  serviceRecords,
   deficiencies,
   priceBookItems,
 } = schema;
@@ -311,25 +310,45 @@ export async function loadVisitWork(db: Db, orgId: string, visitId: string): Pro
 }
 
 /**
- * The last few things anyone did to this piece of equipment. Genuinely useful
- * standing in front of it, and the one place the field app borrows from the
- * financial side of the product.
+ * The last few times we were at this piece of equipment.
+ *
+ * Genuinely useful standing in front of it: what was wrong last time and what
+ * was done about it. Our own completed visits — this used to read a third
+ * party's invoices, which made sense when the product audited vendors and
+ * makes none now that we are the ones doing the work.
+ *
+ * No money in it. Technicians never see prices anywhere in this app.
  */
-export async function recentAssetHistory(db: Db, orgId: string, assetId: string, limit = 3) {
-  const rows = await db
+export async function recentAssetHistory(
+  db: Db,
+  orgId: string,
+  assetId: string,
+  excludeVisitId: string,
+  limit = 3,
+) {
+  return db
     .select({
-      id: serviceRecords.id,
-      kind: serviceRecords.kind,
-      vendorName: serviceRecords.vendorName,
-      issuedOn: serviceRecords.issuedOn,
-      description: serviceRecords.description,
-      totalCents: serviceRecords.totalCents,
+      id: visits.id,
+      completedAt: visits.completedAt,
+      outcome: visits.outcome,
+      workPerformed: visits.workPerformed,
+      number: workOrders.number,
+      title: workOrders.title,
+      technicianName: technicians.displayName,
     })
-    .from(serviceRecords)
-    .where(and(eq(serviceRecords.organizationId, orgId), eq(serviceRecords.assetId, assetId)))
-    .orderBy(desc(serviceRecords.issuedOn))
+    .from(visits)
+    .innerJoin(workOrders, eq(workOrders.id, visits.workOrderId))
+    .leftJoin(technicians, eq(technicians.id, visits.technicianId))
+    .where(
+      and(
+        eq(visits.organizationId, orgId),
+        eq(workOrders.assetId, assetId),
+        eq(visits.status, "completed"),
+        ne(visits.id, excludeVisitId),
+      ),
+    )
+    .orderBy(desc(visits.completedAt))
     .limit(limit);
-  return rows;
 }
 
 /** The price book as a flat picker list for the technician's parts search. */

@@ -5,7 +5,7 @@ import { getDb } from "@/db";
 import { Icon } from "@/components/icons";
 import { cx, TONE_CHIP } from "@/components/ui";
 import { getFieldContext } from "@/lib/dal";
-import { formatDate } from "@/lib/domain/dates";
+import { formatDate, isoDateOf } from "@/lib/domain/dates";
 import { formatMoney } from "@/lib/domain/money";
 import { formatDuration, minutesToLabel } from "@/lib/domain/schedule";
 import { VISIT_STATUS_LABEL, VISIT_STATUS_TONE } from "@/lib/domain/visits";
@@ -48,7 +48,7 @@ export default async function JobPage(props: PageProps<"/field/jobs/[visitId]">)
 
   const [work, history, priceBook, fullTimeline] = await Promise.all([
     loadVisitWork(db, ctx.orgId, visit.id),
-    visit.assetId ? recentAssetHistory(db, ctx.orgId, visit.assetId) : Promise.resolve([]),
+    visit.assetId ? recentAssetHistory(db, ctx.orgId, visit.assetId, visit.id) : Promise.resolve([]),
     listFieldPriceBook(db, ctx.orgId),
     loadWorkOrderTimeline(db, ctx.orgId, visit.workOrderId),
   ]);
@@ -120,12 +120,15 @@ export default async function JobPage(props: PageProps<"/field/jobs/[visitId]">)
           {visit.assetSerial && <p className="text-xs text-ink-faint">Serial {visit.assetSerial}</p>}
           {history.length > 0 && (
             <>
-              <p className="mt-3 text-[11px] font-semibold uppercase tracking-wide text-ink-soft">Last seen</p>
-              <ul className="mt-1 space-y-1 text-xs text-ink-soft">
+              <p className="mt-3 text-[11px] font-semibold uppercase tracking-wide text-ink-soft">
+                Last time we were here
+              </p>
+              <ul className="mt-1 space-y-1.5 text-xs text-ink-soft">
                 {history.map((h) => (
                   <li key={h.id}>
-                    {formatDate(h.issuedOn)} · {h.vendorName} · {formatMoney(h.totalCents)}
-                    {h.description && <span className="block text-ink-faint">{h.description}</span>}
+                    {h.completedAt ? formatDate(isoDateOf(h.completedAt)) : "—"} · {h.number}
+                    {h.technicianName && ` · ${h.technicianName}`}
+                    <span className="block text-ink-faint">{h.workPerformed || h.title}</span>
                   </li>
                 ))}
               </ul>

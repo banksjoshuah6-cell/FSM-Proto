@@ -1,6 +1,6 @@
 import Link from "next/link";
 import type { ReactNode } from "react";
-import type { Tone } from "@/lib/domain/health";
+import type { Tone } from "@/lib/domain/tone";
 
 export type BadgeTone = Tone | "blue" | "gray";
 

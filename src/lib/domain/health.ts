@@ -1,8 +1,9 @@
 import { defaultUsefulLife } from "./categories";
+import type { Tone } from "./tone";
+
+export type { Tone };
 import { ageYears, daysBetween } from "./dates";
 import { formatMoney } from "./money";
-
-export type Tone = "green" | "amber" | "red";
 
 export interface HealthAsset {
   category: string;

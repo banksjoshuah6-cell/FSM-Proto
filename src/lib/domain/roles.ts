@@ -61,5 +61,7 @@ export function hasSurface(role: Role, surface: Surface): boolean {
 
 /** Where this role belongs after signing in, or when it lands somewhere it may not be. */
 export function landingFor(role: Role): string {
-  return hasSurface(role, "office") ? "/dashboard" : "/field";
+  // The board is the office's home: a contractor's day starts with who is
+  // going where, not with a summary of it.
+  return hasSurface(role, "office") ? "/dispatch" : "/field";
 }
