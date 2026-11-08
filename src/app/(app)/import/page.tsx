@@ -11,7 +11,7 @@ import { ImportForm } from "./import-form";
 
 export const metadata: Metadata = { title: "Import data · Brazely" };
 
-const ORDER: ImportKind[] = ["assets", "records", "price_book"];
+const ORDER: ImportKind[] = ["assets", "price_book"];
 
 export default async function ImportPage() {
   const ctx = await requireUser();

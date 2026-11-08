@@ -51,10 +51,10 @@ export function PriceBookForm({
         </select>
       </Field>
       <div className="grid grid-cols-2 gap-3">
-        <Field label="Fair low ($)" htmlFor="low" errors={e.low}>
+        <Field label="From ($)" htmlFor="low" errors={e.low}>
           <input id="low" name="low" inputMode="decimal" required className="input" defaultValue={v.low} />
         </Field>
-        <Field label="Fair high ($)" htmlFor="high" errors={e.high}>
+        <Field label="To ($)" htmlFor="high" errors={e.high}>
           <input id="high" name="high" inputMode="decimal" required className="input" defaultValue={v.high} />
         </Field>
       </div>
@@ -62,7 +62,7 @@ export function PriceBookForm({
         For typical labor on a specific repair, choose Labor priced per <strong>Job</strong> and name the repair (e.g. “Blower motor replacement”). Bare
         “Labor — 3.5 hrs” lines are then checked against it.
       </p>
-      <Field label="Also matches (keywords)" htmlFor="keywords" hint="Comma-separated other ways vendors write it, e.g. fan motor, ECM motor." errors={e.keywords}>
+      <Field label="Also matches (keywords)" htmlFor="keywords" hint="Comma-separated other ways it gets written, e.g. fan motor, ECM motor." errors={e.keywords}>
         <input id="keywords" name="keywords" className="input" defaultValue={v.keywords} />
       </Field>
       <Field label="Source or notes" htmlFor="notes" errors={e.notes}>

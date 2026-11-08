@@ -1,21 +1,7 @@
-import type { CustomerStatus, LineKind, RecordStatus, SalesOrderStatus, SavingsType } from "@/db/schema";
+import type { CustomerStatus, LineKind, SalesOrderStatus } from "@/db/schema";
 import type { BadgeTone } from "@/components/ui";
 
-export const RECORD_STATUS_LABEL: Record<RecordStatus, string> = {
-  pending: "Pending",
-  approved: "Approved",
-  declined: "Declined",
-  unpaid: "Unpaid",
-  paid: "Paid",
-};
 
-export const SAVINGS_TYPE_LABEL: Record<SavingsType, string> = {
-  quote_negotiated: "Quote negotiated",
-  warranty_recovered: "Warranty recovered",
-  repair_avoided: "Repair avoided",
-  duplicate_prevented: "Duplicate service prevented",
-  other: "Other",
-};
 
 export const LINE_KIND_LABEL: Record<LineKind, string> = {
   part: "Part",

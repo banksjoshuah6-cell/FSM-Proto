@@ -4,9 +4,8 @@ import { revalidatePath } from "next/cache";
 import { schema } from "@/db";
 import { authorize, logAudit } from "@/lib/dal";
 import { IMPORT_SPECS, type ImportKind } from "@/lib/import/columns";
-import { importAssets, importPriceBook, importRecords, type ImportResult } from "@/lib/import/importers";
+import { importAssets, importPriceBook, type ImportResult } from "@/lib/import/importers";
 import { parseSpreadsheet } from "@/lib/import/parse";
-import { listPriceBook } from "@/lib/queries";
 
 export type ImportState = { error?: string; result?: ImportResult; kind?: ImportKind } | undefined;
 
@@ -31,12 +30,7 @@ export async function runImport(_prev: ImportState, formData: FormData): Promise
     .filter((c) => ![c.key, ...c.aliases].some((name) => name in rows[0]));
   if (missing.length) return { error: `Missing required column${missing.length > 1 ? "s" : ""}: ${missing.map((c) => c.key).join(", ")}.`, kind };
 
-  let result: ImportResult;
-  if (kind === "assets") result = await importAssets(db, ctx.orgId, rows);
-  else if (kind === "records") result = await importRecords(db, ctx.orgId, rows, await listPriceBook(db, ctx.orgId));
-  else {
-    result = await importPriceBook(db, ctx.orgId, rows);
-  }
+  const result: ImportResult = kind === "assets" ? await importAssets(db, ctx.orgId, rows) : await importPriceBook(db, ctx.orgId, rows);
 
   await db.insert(schema.imports).values({
     organizationId: ctx.orgId,

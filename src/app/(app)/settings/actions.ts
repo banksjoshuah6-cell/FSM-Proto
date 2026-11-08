@@ -201,5 +201,5 @@ export async function loadSampleData(): Promise<void> {
   if (row.n > 0) return;
   await seedDemoData(db, ctx.orgId, ctx.userId, todayIso());
   revalidatePath("/", "layout");
-  redirect("/dashboard");
+  redirect("/dispatch");
 }

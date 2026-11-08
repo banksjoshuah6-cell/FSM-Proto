@@ -71,6 +71,13 @@
       "when": 1793809860176,
       "tag": "0009_qa_constraints",
       "breakpoints": true
+    },
+    {
+      "idx": 10,
+      "version": "7",
+      "when": 1794105331006,
+      "tag": "0010_drop_buy_side",
+      "breakpoints": true
     }
   ]
 }

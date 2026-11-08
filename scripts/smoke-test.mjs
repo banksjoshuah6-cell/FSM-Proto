@@ -95,12 +95,12 @@ async function signInAsOwner() {
   await page.getByLabel("Work email").fill(owner.email);
   await page.getByLabel("Password").fill(owner.password);
   await page.getByRole("button", { name: "Sign in" }).click();
-  await page.waitForURL(/\/dashboard/);
+  await page.waitForURL(/\/dispatch/);
 }
 
 await step("signed-out visitors are sent to sign-in", async () => {
-  await page.goto(`${BASE}/dashboard`);
-  await page.waitForURL(/\/login\?next=%2Fdashboard/);
+  await page.goto(`${BASE}/dispatch`);
+  await page.waitForURL(/\/login\?next=%2Fdispatch/);
 });
 
 await step("sign up creates a workspace", async () => {
@@ -110,19 +110,18 @@ await step("sign up creates a workspace", async () => {
   await page.getByLabel("Work email").fill(owner.email);
   await page.getByLabel("Password").fill(owner.password);
   await page.getByRole("button", { name: "Create account" }).click();
-  await page.waitForURL(/\/dashboard/);
-  await expectText("Welcome to Brazely");
+  await page.waitForURL(/\/dispatch/);
+  await expectText("Dispatch");
 });
 
 await step("load sample data", async () => {
   await page.goto(`${BASE}/settings`);
   await page.getByRole("button", { name: "Load sample data" }).click();
-  await page.waitForURL(/\/dashboard/);
-  await expectText("Portfolio dashboard");
-  await shot("dashboard");
+  await page.waitForURL(/\/dispatch/);
+  await expectText("Dispatch");
 });
 
-for (const p of ["/dispatch", "/dispatch?view=week", "/customers", "/work-orders", "/settings/technicians", "/assets", "/quotes", "/quotes?show=all", "/invoices", "/savings", "/capital?cut=20000", "/price-book", "/import", "/settings", "/audit-log"]) {
+for (const p of ["/dispatch", "/dispatch?view=week", "/customers", "/work-orders", "/settings/technicians", "/assets", "/sales-orders", "/deficiencies", "/price-book", "/import", "/settings", "/audit-log"]) {
   await step(`page loads: ${p}`, async () => {
     const res = await page.goto(`${BASE}${p}`);
     if (!res || res.status() >= 400) throw new Error(`status ${res?.status()}`);
@@ -130,44 +129,6 @@ for (const p of ["/dispatch", "/dispatch?view=week", "/customers", "/work-orders
   });
 }
 await shot("capital");
-
-await step("asset detail shows health and repair-or-replace guidance", async () => {
-  await page.goto(`${BASE}/assets`);
-  await page.getByRole("link", { name: "Walk-in Freezer Unit" }).click();
-  await expectText("What's affecting the health score");
-  await expectText("Replace rather than repair");
-  await shot("asset-freezer");
-});
-
-await step("flagged quote: challenge and log a revised price", async () => {
-  await page.goto(`${BASE}/quotes?show=flagged`);
-  await page.getByRole("link", { name: "Rooftop HVAC Unit — Dining Room" }).click();
-  await expectText("30% above fair price");
-  await page.getByRole("button", { name: "Challenge quote" }).click();
-  await expectText("Could you send a revised quote at or below $2,470");
-  await page.getByLabel("Vendor's revised total ($)").fill("2500");
-  await page.getByRole("button", { name: "Log savings" }).click();
-  await expectText("Saved $700");
-  await shot("quote-challenged");
-});
-
-await step("warranty hold: claim recovered in full declines the quote", async () => {
-  await page.goto(`${BASE}/quotes?show=warranty`);
-  await page.getByRole("link", { name: "6-Burner Range" }).click();
-  await expectText("Check warranty before approving");
-  await page.getByRole("button", { name: "Start warranty claim" }).click();
-  await page.getByLabel("Amount the warranty covered ($)").fill("590");
-  await page.getByRole("button", { name: "Save outcome" }).click();
-  // Covered in full: the claim closes and the quote no longer needs approving.
-  await expectText("Recovered. See the savings ledger");
-  await expectText("Quote · Declined");
-});
-
-await step("savings ledger picked up both automatic entries", async () => {
-  await page.goto(`${BASE}/savings`);
-  await expectText("revised the quote from $3,200 to $2,500");
-  await expectText("Warranty covered $590");
-});
 
 let assetUrl = "";
 await step("add an asset with a new location", async () => {
@@ -201,44 +162,13 @@ await step("add warranty coverage", async () => {
   await expectText("Parts & Labor coverage added.");
 });
 
-await step("add a quote with line items; price book and warranty both apply", async () => {
-  await page.goto(assetUrl);
-  await page.getByRole("link", { name: "Add quote" }).click();
-  await page.getByLabel("Vendor").fill("Test Vendor");
-  await page.getByLabel("Quote number").fill(`T-${run}`);
-  await page.getByLabel("Work description").fill("Capacitor replacement");
-  const descriptions = page.getByLabel("Description", { exact: true });
-  const amounts = page.getByLabel("Amount", { exact: true });
-  await descriptions.nth(0).fill("Capacitor");
-  await amounts.nth(0).fill("150");
-  await descriptions.nth(1).fill("Labor — 2 hrs");
-  await page.getByLabel("Quantity").nth(1).fill("2");
-  await amounts.nth(1).fill("300");
-  await page.getByRole("button", { name: "Save quote" }).click();
-  await page.waitForURL(/\/records\/[0-9a-f-]{36}$/);
-  await expectText("Range from price book");
-  await expectText("+$30");
-  await expectText("Check warranty before approving");
-  await shot("new-quote");
-});
-
-await step("duplicate quote number is refused", async () => {
-  await page.goto(assetUrl);
-  await page.getByRole("link", { name: "Add quote" }).click();
-  await page.getByLabel("Vendor").fill("Test Vendor");
-  await page.getByLabel("Quote number").fill(`T-${run}`);
-  await page.getByLabel("Total ($)").fill("100");
-  await page.getByRole("button", { name: "Save quote" }).click();
-  await expectText("is already recorded");
-});
-
 await step("add a price book entry", async () => {
   await page.goto(`${BASE}/price-book`);
   await page.getByLabel("Part or service").fill("Fryer thermostat");
-  await page.getByLabel("Fair low ($)").fill("90");
-  await page.getByLabel("Fair high ($)").fill("140");
+  await page.getByLabel("From ($)").fill("90");
+  await page.getByLabel("To ($)").fill("140");
   await page.getByRole("button", { name: "Add to price book" }).click();
-  await expectText("Added.");
+  await expectText("Added “Fryer thermostat”");
 });
 
 await step("import assets from CSV, reporting a bad row", async () => {
@@ -260,9 +190,9 @@ await step("import assets from CSV, reporting a bad row", async () => {
 });
 
 await step("template download works", async () => {
-  const res = await page.request.get(`${BASE}/import/template/records`);
+  const res = await page.request.get(`${BASE}/import/template/assets`);
   const body = await res.text();
-  if (!res.ok() || !body.startsWith("type,vendor,doc_number")) throw new Error(`got ${res.status()}: ${body.slice(0, 60)}`);
+  if (!res.ok() || !body.startsWith("name,category,location")) throw new Error(`got ${res.status()}: ${body.slice(0, 60)}`);
 });
 
 await step("asset CSV export works", async () => {
@@ -390,7 +320,7 @@ await step("a crafted sign-in link cannot bounce someone off the site", async ()
   await page.getByLabel("Work email").fill(owner.email);
   await page.getByLabel("Password").fill(owner.password);
   await page.getByRole("button", { name: "Sign in" }).click();
-  await page.waitForURL((url) => url.origin === new URL(BASE).origin && url.pathname === "/dashboard", { timeout: 20_000 });
+  await page.waitForURL((url) => url.origin === new URL(BASE).origin && url.pathname === "/dispatch", { timeout: 20_000 });
   await visible(page.getByRole("button", { name: "Sign out" })).click();
   await page.waitForURL(/\/login/);
 });
@@ -405,9 +335,9 @@ await step("wrong password is rejected", async () => {
 await step("viewer can sign in but not edit", async () => {
   await page.getByLabel("Password").fill(viewerPassword);
   await page.getByRole("button", { name: "Sign in" }).click();
-  await page.waitForURL(/\/dashboard/);
-  await page.goto(`${BASE}/quotes`);
-  if (await page.getByRole("link", { name: "Add quote" }).count()) throw new Error("viewer sees Add quote");
+  await page.waitForURL(/\/dispatch/);
+  await page.goto(`${BASE}/work-orders`);
+  if (await page.getByRole("link", { name: "New work order" }).count()) throw new Error("viewer sees New work order");
   await page.goto(`${BASE}/assets/new`);
   await expectText("Not found");
   await page.goto(`${BASE}/import`);
@@ -995,7 +925,7 @@ await step("a technician signs in to the field app, not the dashboard", async ()
 });
 
 await step("a technician cannot open the office app", async () => {
-  for (const p of ["/dashboard", "/quotes", "/invoices", "/savings", "/capital", "/assets", "/settings", "/"]) {
+  for (const p of ["/dispatch", "/work-orders", "/sales-orders", "/customers", "/assets", "/settings", "/"]) {
     await page.goto(`${BASE}${p}`);
     await page.waitForURL(/\/field$/, { timeout: 15_000 });
   }
@@ -1463,9 +1393,9 @@ await step("mobile layout", async () => {
   await signInAsOwner();
 
   await page.setViewportSize({ width: 390, height: 844 });
-  await page.goto(`${BASE}/dashboard`);
+  await page.goto(`${BASE}/work-orders`);
   await page.getByText("Menu").click();
-  await visible(page.getByRole("link", { name: "Quote Audit" })).waitFor();
+  await visible(page.getByRole("link", { name: "Dispatch" })).waitFor();
   const overflow = await page.evaluate(() => document.documentElement.scrollWidth - window.innerWidth);
   if (overflow > 1) throw new Error(`page is ${overflow}px wider than the screen`);
   await shot("mobile-menu");

@@ -84,22 +84,10 @@ export const noteVisibility = pgEnum("note_visibility", ["internal", "customer"]
 export const commentVisibility = pgEnum("comment_visibility", ["office", "technician", "customer"]);
 export const attachmentKind = pgEnum("attachment_kind", ["photo", "signature", "document"]);
 export const syncStatus = pgEnum("sync_status", ["applied", "rejected"]);
-export const recordKind = pgEnum("record_kind", ["quote", "invoice"]);
-export const recordStatus = pgEnum("record_status", ["pending", "approved", "declined", "unpaid", "paid"]);
 export const lineKind = pgEnum("line_kind", ["part", "labor", "travel", "other"]);
-export const warrantyClaimStatus = pgEnum("warranty_claim_status", ["none", "submitted", "recovered", "denied"]);
-export const savingsType = pgEnum("savings_type", [
-  "quote_negotiated",
-  "warranty_recovered",
-  "repair_avoided",
-  "duplicate_prevented",
-  "other",
-]);
-
 export const organizations = pgTable("organizations", {
   id: uuid("id").primaryKey().defaultRandom(),
   name: text("name").notNull(),
-  subscriptionCostCents: integer("subscription_cost_cents").notNull().default(0),
   // Bumped inside the transaction that creates a work order, so WO-1042 is
   // allocated atomically without a separate counter table.
   workOrderSeq: integer("work_order_seq").notNull().default(0),
@@ -242,35 +230,6 @@ export const warrantyTerms = pgTable(
   (t) => [index("warranty_terms_asset_idx").on(t.assetId)],
 );
 
-export const serviceRecords = pgTable(
-  "service_records",
-  {
-    id: uuid("id").primaryKey().defaultRandom(),
-    organizationId: uuid("organization_id").notNull().references(() => organizations.id, { onDelete: "cascade" }),
-    assetId: uuid("asset_id").notNull().references(() => assets.id, { onDelete: "cascade" }),
-    kind: recordKind("kind").notNull(),
-    status: recordStatus("status").notNull(),
-    vendorName: text("vendor_name").notNull(),
-    docNumber: text("doc_number"),
-    issuedOn: day("issued_on").notNull(),
-    description: text("description").notNull().default(""),
-    totalCents: integer("total_cents").notNull(),
-    // What the vendor first asked for; total_cents drops when a quote is negotiated down.
-    originalTotalCents: integer("original_total_cents").notNull(),
-    challengedAt: timestamp("challenged_at", { withTimezone: true }),
-    challengeTargetCents: integer("challenge_target_cents"),
-    warrantyClaim: warrantyClaimStatus("warranty_claim").notNull().default("none"),
-    decidedByUserId: uuid("decided_by_user_id").references(() => users.id, { onDelete: "set null" }),
-    decidedAt: timestamp("decided_at", { withTimezone: true }),
-    createdAt: createdAt(),
-  },
-  (t) => [
-    index("service_records_org_idx").on(t.organizationId),
-    index("service_records_asset_idx").on(t.assetId),
-    uniqueIndex("service_records_doc_uq").on(t.organizationId, t.vendorName, t.kind, t.docNumber),
-  ],
-);
-
 export const priceBookItems = pgTable(
   "price_book_items",
   {
@@ -288,43 +247,6 @@ export const priceBookItems = pgTable(
     createdAt: createdAt(),
   },
   (t) => [index("price_book_org_idx").on(t.organizationId)],
-);
-
-export const lineItems = pgTable(
-  "line_items",
-  {
-    id: uuid("id").primaryKey().defaultRandom(),
-    organizationId: uuid("organization_id").notNull().references(() => organizations.id, { onDelete: "cascade" }),
-    recordId: uuid("record_id").notNull().references(() => serviceRecords.id, { onDelete: "cascade" }),
-    position: integer("position").notNull().default(0),
-    description: text("description").notNull(),
-    kind: lineKind("kind").notNull().default("part"),
-    quantity: doublePrecision("quantity").notNull().default(1),
-    amountCents: integer("amount_cents").notNull(),
-    benchLowCents: integer("bench_low_cents"),
-    benchHighCents: integer("bench_high_cents"),
-    // "price_book" when matched automatically, "manual" when someone typed the range in.
-    benchSource: text("bench_source"),
-    priceBookItemId: uuid("price_book_item_id").references(() => priceBookItems.id, { onDelete: "set null" }),
-  },
-  (t) => [index("line_items_record_idx").on(t.recordId)],
-);
-
-export const savingsEntries = pgTable(
-  "savings_entries",
-  {
-    id: uuid("id").primaryKey().defaultRandom(),
-    organizationId: uuid("organization_id").notNull().references(() => organizations.id, { onDelete: "cascade" }),
-    type: savingsType("type").notNull(),
-    amountCents: integer("amount_cents").notNull(),
-    occurredOn: day("occurred_on").notNull(),
-    assetId: uuid("asset_id").references(() => assets.id, { onDelete: "set null" }),
-    recordId: uuid("record_id").references(() => serviceRecords.id, { onDelete: "set null" }),
-    note: text("note").notNull().default(""),
-    createdByUserId: uuid("created_by_user_id").references(() => users.id, { onDelete: "set null" }),
-    createdAt: createdAt(),
-  },
-  (t) => [index("savings_org_idx").on(t.organizationId)],
 );
 
 export const auditLog = pgTable(
@@ -748,7 +670,6 @@ export const deficiencies = pgTable(
     partsNeeded: text("parts_needed").notNull().default(""),
     /** Set when the office turns this into work, so the loop can be closed. */
     resolvedWorkOrderId: uuid("resolved_work_order_id").references(() => workOrders.id, { onDelete: "set null" }),
-    resolvedRecordId: uuid("resolved_record_id").references(() => serviceRecords.id, { onDelete: "set null" }),
     reportedByUserId: uuid("reported_by_user_id").references(() => users.id, { onDelete: "set null" }),
     reportedAt: timestamp("reported_at", { withTimezone: true }).defaultNow().notNull(),
     closedAt: timestamp("closed_at", { withTimezone: true }),
@@ -892,7 +813,4 @@ export type WorkOrderStatus = (typeof workOrderStatus.enumValues)[number];
 export type VisitStatus = (typeof visitStatus.enumValues)[number];
 export type VisitOutcome = (typeof visitOutcome.enumValues)[number];
 export type VisitHoldReason = (typeof visitHoldReason.enumValues)[number];
-export type RecordKind = (typeof recordKind.enumValues)[number];
-export type RecordStatus = (typeof recordStatus.enumValues)[number];
 export type LineKind = (typeof lineKind.enumValues)[number];
-export type SavingsType = (typeof savingsType.enumValues)[number];

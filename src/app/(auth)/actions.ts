@@ -32,7 +32,7 @@ const SignInSchema = z.object({
 /**
  * Only allow redirects back into this app after sign-in, and only into the app
  * this role is allowed to open — otherwise a technician following a bookmarked
- * /dashboard link would land somewhere the layout immediately bounces them off.
+ * /dispatch link would land somewhere the layout immediately bounces them off.
  */
 function safeNext(value: FormDataEntryValue | null, role: Role): string {
   const next = String(value ?? "");
@@ -86,7 +86,7 @@ export async function signUp(_prev: ActionState, formData: FormData): Promise<Ac
   });
 
   await createSession(userId, orgId);
-  redirect("/dashboard");
+  redirect("/dispatch");
 }
 
 export async function signIn(_prev: ActionState, formData: FormData): Promise<ActionState> {

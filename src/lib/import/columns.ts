@@ -2,7 +2,7 @@
 // case-insensitively, ignoring spaces and punctuation, and common alternate
 // names (aliases) are accepted so exports from other systems work as-is.
 
-export type ImportKind = "assets" | "records" | "price_book";
+export type ImportKind = "assets" | "price_book";
 
 export interface ColumnSpec {
   key: string;
@@ -56,58 +56,6 @@ export const IMPORT_SPECS: Record<ImportKind, ImportSpec> = {
         warranty_component: "Compressor",
         warranty_expires: "2026-03-14",
         notes: "",
-      },
-    ],
-  },
-  records: {
-    title: "Quotes and invoices",
-    description:
-      "One row per line item. Rows with the same type, vendor, and doc_number become one quote or invoice. Documents already in Brazely are skipped.",
-    columns: [
-      { key: "type", required: true, aliases: ["record_type", "document_type", "kind"], help: "quote or invoice" },
-      { key: "vendor", required: true, aliases: ["vendor_name", "provider", "contractor", "supplier"], help: "" },
-      { key: "doc_number", aliases: ["number", "invoice_number", "quote_number", "estimate_number", "document_number", "work_order"], help: "Groups lines into one document" },
-      { key: "date", required: true, aliases: ["issued_on", "invoice_date", "quote_date", "estimate_date"], help: "" },
-      { key: "asset_external_id", aliases: ["asset_id", "asset_tag", "asset_number"], help: "Matches the asset's external_id" },
-      { key: "asset_name", aliases: ["asset", "equipment"], help: "Used when there's no asset_external_id" },
-      { key: "status", aliases: ["state"], help: "Quotes: pending/approved/declined. Invoices: unpaid/paid" },
-      { key: "description", aliases: ["work_description", "summary", "job_description"], help: "What the work was" },
-      { key: "line_description", aliases: ["item", "line_item", "item_description"], help: "" },
-      { key: "line_type", aliases: ["item_type", "line_kind"], help: "part, labor, travel, other" },
-      { key: "quantity", aliases: ["qty", "hours"], help: "For labor, the hours" },
-      { key: "line_amount", aliases: ["amount", "line_total", "extended_price"], help: "Dollars for the line" },
-      { key: "total", aliases: ["document_total", "invoice_total", "quote_total"], help: "Only needed when there are no lines" },
-    ],
-    example: [
-      {
-        type: "quote",
-        vendor: "Apex HVAC Services",
-        doc_number: "Q-2231",
-        date: "2026-08-21",
-        asset_external_id: "AST-1002",
-        asset_name: "",
-        status: "pending",
-        description: "Blower motor and capacitor replacement",
-        line_description: "Blower motor (OEM)",
-        line_type: "part",
-        quantity: "1",
-        line_amount: "1450",
-        total: "",
-      },
-      {
-        type: "quote",
-        vendor: "Apex HVAC Services",
-        doc_number: "Q-2231",
-        date: "2026-08-21",
-        asset_external_id: "AST-1002",
-        asset_name: "",
-        status: "pending",
-        description: "Blower motor and capacitor replacement",
-        line_description: "Labor",
-        line_type: "labor",
-        quantity: "3.5",
-        line_amount: "1200",
-        total: "",
       },
     ],
   },
