@@ -4,10 +4,9 @@ import { getDb } from "@/db";
 import { PageHeader } from "@/components/ui";
 import { can, requireUser } from "@/lib/dal";
 import { CATEGORY_NAMES } from "@/lib/domain/categories";
-import { todayIso } from "@/lib/domain/dates";
 import { centsToInput } from "@/lib/domain/money";
 import { listSitePickerOptions } from "@/lib/fsm/queries";
-import { getAsset } from "@/lib/queries";
+import { getAssetRow } from "@/lib/fsm/assets";
 import { isUuid } from "@/lib/validation";
 import { saveAsset } from "../../actions";
 import { AssetForm } from "../../asset-form";
@@ -19,7 +18,7 @@ export default async function EditAssetPage(props: PageProps<"/assets/[id]/edit"
   const { id } = await props.params;
   if (!can(ctx, "manager") || !isUuid(id)) notFound();
   const db = await getDb();
-  const [asset, locations] = await Promise.all([getAsset(db, ctx.orgId, id, todayIso()), listSitePickerOptions(db, ctx.orgId)]);
+  const [asset, locations] = await Promise.all([getAssetRow(db, ctx.orgId, id), listSitePickerOptions(db, ctx.orgId)]);
   if (!asset) notFound();
 
   return (

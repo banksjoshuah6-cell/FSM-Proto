@@ -87,10 +87,10 @@ describe("roles: surface", () => {
   });
 
   it("sends each role to a landing page it is actually allowed to open", () => {
-    expect(landingFor("owner")).toBe("/dashboard");
-    expect(landingFor("admin")).toBe("/dashboard");
-    expect(landingFor("manager")).toBe("/dashboard");
-    expect(landingFor("viewer")).toBe("/dashboard");
+    expect(landingFor("owner")).toBe("/dispatch");
+    expect(landingFor("admin")).toBe("/dispatch");
+    expect(landingFor("manager")).toBe("/dispatch");
+    expect(landingFor("viewer")).toBe("/dispatch");
     expect(landingFor("technician")).toBe("/field");
     for (const role of ALL_ROLES) {
       const expected = landingFor(role) === "/field" ? "field" : "office";

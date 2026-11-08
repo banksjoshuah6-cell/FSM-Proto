@@ -1,11 +1,9 @@
 import { describe, expect, it } from "vitest";
-import { auditQuote, lineStatus } from "./benchmark";
-import { buildCapitalPlan, planDeferral, type CapitalAsset } from "./capital";
 import { normalizeCategory } from "./categories";
 import { addDays, daysBetween, normalizeDate } from "./dates";
-import { assessHealth, currentValueCents, warrantyStatus } from "./health";
+import { assessHealth, warrantyStatus } from "./health";
 import { formatMoney, parseMoneyToCents } from "./money";
-import { benchmarkFromEntry, matchPriceBook, type PriceBookEntry } from "./pricebook";
+import { matchPriceBook, type PriceBookEntry } from "./pricebook";
 import { coveringTerms, suggestTermDefaults } from "./warranty";
 
 describe("money", () => {
@@ -50,103 +48,75 @@ describe("categories", () => {
 });
 
 describe("health", () => {
+  // What the score is for: telling a customer their unit is not worth
+  // repairing again. Every input is now our own — what we billed them, and
+  // what we know about the unit — rather than a vendor's paperwork.
   const base = {
     category: "HVAC",
     usefulLifeYears: null,
     replacementLowCents: 1_450_000,
     warrantyTerms: [{ expiresOn: "2030-01-01" }],
-    records: [],
+    repairSpendCents: 0,
   };
 
-  it("scores a young, covered asset as healthy", () => {
+  it("scores a young, covered unit as healthy", () => {
     const h = assessHealth({ ...base, installDate: "2024-01-01" }, "2026-09-12");
     expect(h.score).toBe(100);
     expect(h.label).toBe("Healthy");
+    expect(h.reasons).toEqual([]);
   });
 
-  it("stacks penalties for an old, out-of-warranty asset with an open quote", () => {
+  it("stacks penalties for an old unit out of warranty", () => {
     const h = assessHealth(
       {
         ...base,
         category: "Refrigeration",
         installDate: "2012-01-01",
         warrantyTerms: [{ expiresOn: "2017-01-01" }],
-        records: [{ kind: "quote", status: "pending", totalCents: 410000 }],
       },
       "2026-09-12",
     );
-    expect(h.score).toBe(10); // 30 expired + 40 past life + 20 open quote
+    // 30 for the expired warranty, 40 for being past its useful life.
+    expect(h.score).toBe(30);
     expect(h.label).toBe("Replacement candidate");
-    expect(h.reasons).toContain("Open quote of $4,100");
+    expect(h.reasons).toEqual(["Warranty expired", "Past typical useful life"]);
   });
 
-  it("counts invoices, not quotes, as repair spend", () => {
+  it("counts what we have billed against what a replacement costs", () => {
     const h = assessHealth(
-      {
-        ...base,
-        installDate: "2024-01-01",
-        replacementLowCents: 100_000,
-        records: [
-          { kind: "invoice", status: "paid", totalCents: 40_000 },
-          { kind: "quote", status: "approved", totalCents: 90_000 },
-        ],
-      },
+      { ...base, installDate: "2024-01-01", replacementLowCents: 100_000, repairSpendCents: 40_000 },
       "2026-09-12",
     );
-    expect(h.reasons).toEqual(["Repair spend over 35% of replacement cost"]);
+    expect(h.score).toBe(75);
+    expect(h.reasons).toEqual(["$400 of repairs against a $1,000 replacement"]);
+  });
+
+  it("leaves a unit alone when the repairs are small against replacing it", () => {
+    const h = assessHealth(
+      { ...base, installDate: "2024-01-01", replacementLowCents: 100_000, repairSpendCents: 30_000 },
+      "2026-09-12",
+    );
+    expect(h.reasons).toEqual([]);
+  });
+
+  it("cannot judge repair spend without a replacement cost on file", () => {
+    const h = assessHealth(
+      { ...base, installDate: "2024-01-01", replacementLowCents: null, repairSpendCents: 5_000_000 },
+      "2026-09-12",
+    );
+    expect(h.reasons).toEqual([]);
   });
 
   it("reports warranty status from the latest-expiring term", () => {
     expect(warrantyStatus([], "2026-09-12").label).toBe("None on file");
     expect(warrantyStatus([{ expiresOn: "2026-10-01" }], "2026-09-12").label).toBe("Expiring soon");
-    expect(warrantyStatus([{ expiresOn: "2020-01-01" }, { expiresOn: "2031-01-01" }], "2026-09-12").label).toBe("Covered");
-  });
-
-  it("depreciates to a 10% salvage floor", () => {
-    const a = { purchaseCostCents: 1_000_000, category: "Ice Machine", usefulLifeYears: null };
-    expect(currentValueCents({ ...a, installDate: "2000-01-01" }, "2026-09-12")).toBe(100_000);
-    expect(currentValueCents({ ...a, installDate: null }, "2026-09-12")).toBe(1_000_000);
+    expect(warrantyStatus([{ expiresOn: "2025-10-01" }], "2026-09-12").label).toBe("Expired");
+    expect(warrantyStatus([{ expiresOn: "2025-10-01" }, { expiresOn: "2028-01-01" }], "2026-09-12").label).toBe("Covered");
   });
 });
 
-describe("quote audit", () => {
-  // The blower-motor quote from the demo: $3,200 against a $1,790–$2,470 fair range.
-  const lines = [
-    { amountCents: 145_000, benchLowCents: 100_000, benchHighCents: 130_000 },
-    { amountCents: 18_000, benchLowCents: 8_000, benchHighCents: 12_000 },
-    { amountCents: 120_000, benchLowCents: 56_000, benchHighCents: 80_000 },
-    { amountCents: 37_000, benchLowCents: 15_000, benchHighCents: 25_000 },
-  ];
-
-  it("flags a quote above its fair-price ceiling", () => {
-    const a = auditQuote(lines, 320_000);
-    expect(a.benchLowCents).toBe(179_000);
-    expect(a.benchHighCents).toBe(247_000);
-    expect(a.overCents).toBe(73_000);
-    expect(a.overPct).toBe(30);
-    expect(a.flaggedLines).toBe(4);
-    expect(a.fullyBenchmarked).toBe(true);
-  });
-
-  it("stops flagging once negotiated into range", () => {
-    expect(auditQuote(lines, 240_000).overCents).toBe(0);
-  });
-
-  it("leaves unbenchmarked lines out of the comparison", () => {
-    const a = auditQuote([...lines, { amountCents: 50_000, benchLowCents: null, benchHighCents: null }], 370_000);
-    expect(a.unbenchmarkedCents).toBe(50_000);
-    expect(a.overCents).toBe(73_000);
-    expect(a.fullyBenchmarked).toBe(false);
-  });
-
-  it("classifies individual lines", () => {
-    expect(lineStatus({ amountCents: 5, benchLowCents: 10, benchHighCents: 20 }).status).toBe("under");
-    expect(lineStatus({ amountCents: 15, benchLowCents: 10, benchHighCents: 20 }).status).toBe("in_range");
-    expect(lineStatus({ amountCents: 15, benchLowCents: null, benchHighCents: null }).status).toBe("no_benchmark");
-  });
-});
-
-describe("price book", () => {
+describe("price book matching", () => {
+  // How a part a technician typed on a phone finds its price.
   const entries: PriceBookEntry[] = [
     { id: "motor-any", name: "Blower motor", kind: "part", category: null, unit: "each", lowCents: 90_000, highCents: 140_000, keywords: "" },
     { id: "motor-hvac", name: "Blower motor", kind: "part", category: "HVAC", unit: "each", lowCents: 100_000, highCents: 130_000, keywords: "fan motor" },
@@ -154,14 +124,12 @@ describe("price book", () => {
     { id: "motor-job", name: "Blower motor replacement", kind: "labor", category: "HVAC", unit: "job", lowCents: 56_000, highCents: 80_000, keywords: "blower motor" },
   ];
 
-  it("prices a bare labor line from the job it belongs to", () => {
+  it("prices a bare labour line from the job it belongs to", () => {
     const hit = matchPriceBook({ description: "Labor — 3.5 hrs", kind: "labor" }, "HVAC", entries, "Blower motor and capacitor replacement");
     expect(hit?.id).toBe("motor-job");
-    // A per-job range stays flat no matter how many hours were billed.
-    expect(benchmarkFromEntry(hit!, 3.5)).toEqual({ benchLowCents: 56_000, benchHighCents: 80_000 });
   });
 
-  it("only falls back to the work description for labor lines", () => {
+  it("only falls back to the work description for labour lines", () => {
     expect(matchPriceBook({ description: "Misc parts", kind: "part" }, "HVAC", entries, "Blower motor replacement")).toBeNull();
   });
 
@@ -173,10 +141,6 @@ describe("price book", () => {
   it("requires the same kind of line and a phrase match", () => {
     expect(matchPriceBook({ description: "Blower motor install", kind: "travel" }, "HVAC", entries)).toBeNull();
     expect(matchPriceBook({ description: "Capacitor", kind: "part" }, "HVAC", entries)).toBeNull();
-  });
-
-  it("scales per-unit ranges by quantity", () => {
-    expect(benchmarkFromEntry(entries[2], 3.5)).toEqual({ benchLowCents: 38_500, benchHighCents: 56_000 });
   });
 });
 
@@ -207,52 +171,3 @@ describe("warranty coverage", () => {
   });
 });
 
-describe("capital planning", () => {
-  const asset = (over: Partial<CapitalAsset>): CapitalAsset => ({
-    id: "x",
-    name: "Asset",
-    locationName: null,
-    category: "HVAC",
-    installDate: "2020-01-01",
-    usefulLifeYears: null,
-    replacementLowCents: 1_000_000,
-    replacementHighCents: 1_200_000,
-    healthScore: 80,
-    ...over,
-  });
-
-  it("buckets by health and projects replacement years", () => {
-    const plan = buildCapitalPlan(
-      [
-        asset({ id: "a", healthScore: 20, installDate: "2005-01-01" }),
-        asset({ id: "b", healthScore: 55 }),
-        asset({ id: "c", healthScore: 90, replacementHighCents: null }),
-        asset({ id: "d", healthScore: 95, installDate: null, replacementLowCents: null, replacementHighCents: null }),
-      ],
-      "2026-09-12",
-    );
-    expect(plan.counts).toEqual({ critical: 1, recommended: 1, deferrable: 2 });
-    expect(plan.totals.critical).toBe(1_100_000);
-    expect(plan.totals.deferrable).toBe(1_000_000);
-    expect(plan.missingEstimates).toBe(1);
-    expect(plan.items.find((i) => i.id === "a")).toMatchObject({ projectedYear: 2026, overdue: true });
-    expect(plan.roadmap.map((r) => r.year)).toEqual([2026, 2035]);
-    expect(plan.unknownYear.map((i) => i.id)).toEqual(["d"]);
-  });
-
-  it("defers the healthiest assets first until the target is met", () => {
-    const plan = buildCapitalPlan(
-      [
-        asset({ id: "p", healthScore: 75, replacementLowCents: 500_000, replacementHighCents: 500_000 }),
-        asset({ id: "q", healthScore: 95, replacementLowCents: 300_000, replacementHighCents: 300_000 }),
-        asset({ id: "r", healthScore: 30 }),
-      ],
-      "2026-09-12",
-    );
-    const d = planDeferral(plan.items, 600_000);
-    expect(d.chosen.map((i) => i.id)).toEqual(["q", "p"]);
-    expect(d.freedCents).toBe(800_000);
-    expect(d.shortfallCents).toBe(0);
-    expect(planDeferral(plan.items, 2_000_000).shortfallCents).toBe(1_200_000);
-  });
-});

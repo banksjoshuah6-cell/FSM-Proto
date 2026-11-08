@@ -11,7 +11,8 @@ export interface HealthAsset {
   usefulLifeYears: number | null;
   replacementLowCents: number | null;
   warrantyTerms: { expiresOn: string }[];
-  records: { kind: "quote" | "invoice"; status: string; totalCents: number }[];
+  /** What we have billed this customer for work on this unit, to date. */
+  repairSpendCents: number;
 }
 
 export interface HealthResult {
@@ -44,7 +45,12 @@ export function warrantyStatus(terms: { expiresOn: string }[], asOf: string) {
 
 /**
  * One 0–100 score per asset. Points come off for warranty status, age against
- * useful life, open quotes, and repair spend relative to replacement cost.
+ * useful life, and what the customer has already spent repairing it relative
+ * to what replacing it would cost.
+ *
+ * This is the number that earns a contractor the right to say "stop paying to
+ * fix this". It used to be computed from a vendor's quotes and invoices, back
+ * when the product audited the people doing the work; now it reads our own.
  */
 export function assessHealth(asset: HealthAsset, asOf: string): HealthResult {
   let penalty = 0;
@@ -73,30 +79,31 @@ export function assessHealth(asset: HealthAsset, asOf: string): HealthResult {
     }
   }
 
-  const openQuotes = asset.records.filter((r) => r.kind === "quote" && r.status === "pending");
-  if (openQuotes.length > 0) {
-    penalty += 20;
-    reasons.push("Open quote of " + formatMoney(openQuotes.reduce((s, r) => s + r.totalCents, 0)));
-  }
-
-  const repairSpend = asset.records.filter((r) => r.kind === "invoice").reduce((s, r) => s + r.totalCents, 0);
-  if (asset.replacementLowCents && repairSpend / asset.replacementLowCents > 0.35) {
-    penalty += 15;
-    reasons.push("Repair spend over 35% of replacement cost");
+  if (asset.replacementLowCents && asset.repairSpendCents / asset.replacementLowCents > 0.35) {
+    penalty += 25;
+    reasons.push(
+      `${formatMoney(asset.repairSpendCents)} of repairs against a ${formatMoney(asset.replacementLowCents)} replacement`,
+    );
   }
 
   const score = 100 - Math.min(100, penalty);
   return { score, ...healthLabel(score), reasons };
 }
 
-/** Straight-line depreciation to a 10% salvage value over the asset's useful life. */
-export function currentValueCents(
-  asset: { purchaseCostCents: number | null; installDate: string | null; category: string; usefulLifeYears: number | null },
-  asOf: string,
-): number | null {
-  if (asset.purchaseCostCents === null) return null;
-  if (!asset.installDate) return asset.purchaseCostCents;
-  const ratio = Math.min(Math.max(ageYears(asset.installDate, asOf), 0) / usefulLife(asset), 1);
-  const salvage = 0.1;
-  return Math.round(asset.purchaseCostCents * (1 - ratio * (1 - salvage)));
+/**
+ * What a like-for-like replacement would cost, from the range on the asset.
+ *
+ * The midpoint when both ends are known, otherwise whichever end there is.
+ * Null when nobody has recorded a replacement cost, which is the honest
+ * answer — a guess here would end up in front of a customer.
+ */
+export function replacementEstimate(asset: {
+  replacementLowCents: number | null;
+  replacementHighCents: number | null;
+}): number | null {
+  const { replacementLowCents: low, replacementHighCents: high } = asset;
+  if (low === null && high === null) return null;
+  if (low === null) return high;
+  if (high === null) return low;
+  return Math.round((low + high) / 2);
 }

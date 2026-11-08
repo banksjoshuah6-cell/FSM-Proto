@@ -4,13 +4,12 @@ import { getDb } from "@/db";
 import { Icon } from "@/components/icons";
 import { Badge, EmptyState, HealthBadge, PageHeader } from "@/components/ui";
 import { can, requireUser } from "@/lib/dal";
-import { todayIso } from "@/lib/domain/dates";
+import { formatDate, isoDateOf, todayIso } from "@/lib/domain/dates";
 import { formatMoney } from "@/lib/domain/money";
-import { sumCents } from "@/lib/portfolio";
+import { loadAssetRegister } from "@/lib/fsm/assets";
 import { listSitePickerOptions } from "@/lib/fsm/queries";
-import { loadPortfolio } from "@/lib/queries";
 
-export const metadata: Metadata = { title: "Assets · Brazely" };
+export const metadata: Metadata = { title: "Equipment · Brazely" };
 
 const HEALTH_FILTERS = ["Healthy", "Monitor", "Replacement candidate"];
 
@@ -22,10 +21,17 @@ export default async function AssetsPage(props: PageProps<"/assets">) {
   const health = typeof sp.health === "string" ? sp.health : "";
 
   const db = await getDb();
-  const [portfolio, locations] = await Promise.all([loadPortfolio(db, ctx.orgId, todayIso()), listSitePickerOptions(db, ctx.orgId)]);
-  const rows = portfolio.filter(
+  const [register, locations] = await Promise.all([
+    loadAssetRegister(db, ctx.orgId, todayIso()),
+    listSitePickerOptions(db, ctx.orgId),
+  ]);
+  const rows = register.filter(
     (a) =>
-      (!q || [a.name, a.manufacturer, a.model, a.serial, a.category].join(" ").toLowerCase().includes(q)) &&
+      (!q ||
+        [a.name, a.manufacturer, a.model, a.serial, a.category, a.customerName ?? ""]
+          .join(" ")
+          .toLowerCase()
+          .includes(q)) &&
       (!location || a.locationId === location) &&
       (!health || a.health.label === health),
   );
@@ -33,8 +39,8 @@ export default async function AssetsPage(props: PageProps<"/assets">) {
   return (
     <>
       <PageHeader
-        title="Assets"
-        subtitle="Every piece of equipment, with its health score, warranty, and open quotes."
+        title="Equipment"
+        subtitle="Every unit you service, whose it is, and when you were last there."
         actions={
           <>
             {/* A file download from a route handler, not a page, so a plain link is correct here. */}
@@ -49,7 +55,7 @@ export default async function AssetsPage(props: PageProps<"/assets">) {
             )}
             {can(ctx, "manager") && (
               <Link href="/assets/new" className="btn btn-primary">
-                <Icon name="plus" size={14} /> Add asset
+                <Icon name="plus" size={14} /> Add equipment
               </Link>
             )}
           </>
@@ -57,17 +63,23 @@ export default async function AssetsPage(props: PageProps<"/assets">) {
       />
 
       <form className="mb-4 flex flex-col gap-2 sm:flex-row" role="search">
-        <input name="q" defaultValue={q} placeholder="Search name, manufacturer, model, serial" className="input sm:max-w-sm" aria-label="Search assets" />
-        <select name="location" defaultValue={location} className="input sm:max-w-xs" aria-label="Location">
-          <option value="">All locations</option>
+        <input
+          name="q"
+          defaultValue={q}
+          placeholder="Search name, customer, make, model, serial"
+          className="input sm:max-w-sm"
+          aria-label="Search equipment"
+        />
+        <select name="location" defaultValue={location} className="input sm:max-w-xs" aria-label="Site">
+          <option value="">All sites</option>
           {locations.map((l) => (
             <option key={l.id} value={l.id}>
               {l.name}
             </option>
           ))}
         </select>
-        <select name="health" defaultValue={health} className="input sm:max-w-xs" aria-label="Health">
-          <option value="">Any health</option>
+        <select name="health" defaultValue={health} className="input sm:max-w-xs" aria-label="Condition">
+          <option value="">Any condition</option>
           {HEALTH_FILTERS.map((h) => (
             <option key={h}>{h}</option>
           ))}
@@ -77,55 +89,58 @@ export default async function AssetsPage(props: PageProps<"/assets">) {
         </button>
       </form>
 
-      {portfolio.length === 0 ? (
-        <EmptyState title="No assets yet">Add assets one by one or import a spreadsheet.</EmptyState>
+      {register.length === 0 ? (
+        <EmptyState title="No equipment yet">
+          Add the units you service one by one, or import a spreadsheet. Equipment belongs to a site, and the site
+          belongs to a customer.
+        </EmptyState>
       ) : rows.length === 0 ? (
-        <EmptyState title="No assets match those filters" />
+        <EmptyState title="No equipment matches those filters" />
       ) : (
         <div className="table-wrap">
           <table className="table">
             <thead>
               <tr>
-                <th>Asset</th>
-                <th>Location</th>
-                <th>Category</th>
-                <th>Health</th>
+                <th>Equipment</th>
+                <th>Customer</th>
+                <th>Site</th>
+                <th>Condition</th>
                 <th>Warranty</th>
-                <th className="num">Open quotes</th>
+                <th>Last serviced</th>
+                <th className="num">Billed</th>
               </tr>
             </thead>
             <tbody>
-              {rows.map((a) => {
-                const open = sumCents(
-                  a.records.filter((r) => r.kind === "quote" && r.status === "pending"),
-                  (r) => r.totalCents,
-                );
-                return (
-                  <tr key={a.id}>
-                    <td>
-                      <Link href={`/assets/${a.id}`} className="link">
-                        {a.name}
-                      </Link>
-                      <div className="text-xs text-ink-soft">{[a.manufacturer, a.model].filter(Boolean).join(" ") || "—"}</div>
-                    </td>
-                    <td className="text-ink-soft">{a.locationName ?? "—"}</td>
-                    <td className="text-ink-soft">{a.category}</td>
-                    <td>
-                      <HealthBadge {...a.health} />
-                    </td>
-                    <td>
-                      <Badge tone={a.warranty.tone}>{a.warranty.label}</Badge>
-                    </td>
-                    <td className="num">{open ? formatMoney(open) : "—"}</td>
-                  </tr>
-                );
-              })}
+              {rows.map((a) => (
+                <tr key={a.id}>
+                  <td>
+                    <Link href={`/assets/${a.id}`} className="link">
+                      {a.name}
+                    </Link>
+                    <div className="text-xs text-ink-soft">
+                      {[a.manufacturer, a.model].filter(Boolean).join(" ") || a.category}
+                    </div>
+                  </td>
+                  <td className="text-ink-soft">{a.customerName ?? "In-house"}</td>
+                  <td className="text-ink-soft">{a.locationName ?? "—"}</td>
+                  <td>
+                    <HealthBadge {...a.health} />
+                  </td>
+                  <td>
+                    <Badge tone={a.warranty.tone}>{a.warranty.label}</Badge>
+                  </td>
+                  <td className="text-ink-soft">
+                    {a.lastServicedAt ? formatDate(isoDateOf(a.lastServicedAt)) : "Never"}
+                  </td>
+                  <td className="num">{a.billedCents ? formatMoney(a.billedCents) : "—"}</td>
+                </tr>
+              ))}
             </tbody>
           </table>
         </div>
       )}
       <p className="mt-3 text-xs text-ink-soft">
-        Showing {rows.length} of {portfolio.length} assets.
+        Showing {rows.length} of {register.length} units.
       </p>
     </>
   );

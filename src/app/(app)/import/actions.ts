@@ -2,7 +2,6 @@
 
 import { revalidatePath } from "next/cache";
 import { schema } from "@/db";
-import { rebenchmarkOpenQuotes } from "@/lib/benchmarking";
 import { authorize, logAudit } from "@/lib/dal";
 import { IMPORT_SPECS, type ImportKind } from "@/lib/import/columns";
 import { importAssets, importPriceBook, importRecords, type ImportResult } from "@/lib/import/importers";
@@ -37,7 +36,6 @@ export async function runImport(_prev: ImportState, formData: FormData): Promise
   else if (kind === "records") result = await importRecords(db, ctx.orgId, rows, await listPriceBook(db, ctx.orgId));
   else {
     result = await importPriceBook(db, ctx.orgId, rows);
-    await rebenchmarkOpenQuotes(db, ctx.orgId);
   }
 
   await db.insert(schema.imports).values({

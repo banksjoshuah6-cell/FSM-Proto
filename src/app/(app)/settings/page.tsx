@@ -5,7 +5,6 @@ import { SubmitButton } from "@/components/forms";
 import { SimpleForm } from "@/components/simple-form";
 import { Badge, Card, PageHeader } from "@/components/ui";
 import { can, requireUser, ROLE_DESCRIPTIONS, ROLE_LABELS, ROLE_ORDER } from "@/lib/dal";
-import { centsToInput } from "@/lib/domain/money";
 import { listSitesWithCustomer } from "@/lib/fsm/queries";
 import { getOrganization, listAssetOptions, listTeam } from "@/lib/queries";
 import {
@@ -60,14 +59,7 @@ export default async function SettingsPage() {
               submitLabel="Save"
               fields={[
                 { name: "name", label: "Company name", required: true, defaultValue: org.name },
-                {
-                  name: "subscriptionCost",
-                  label: "Annual Brazely subscription ($)",
-                  inputMode: "decimal",
-                  defaultValue: org.subscriptionCostCents ? centsToInput(org.subscriptionCostCents) : "",
-                  hint: "Used to show return on investment on the dashboard and savings ledger.",
-                },
-              ]}
+                ]}
             />
           </Card>
         )}

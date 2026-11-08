@@ -5,7 +5,6 @@ import { revalidatePath } from "next/cache";
 import { z } from "zod";
 import { schema } from "@/db";
 import { invalid, type ActionState } from "@/lib/action-state";
-import { rebenchmarkOpenQuotes } from "@/lib/benchmarking";
 import { authorize, logAudit } from "@/lib/dal";
 import { CATEGORY_NAMES } from "@/lib/domain/categories";
 import { formatMoney } from "@/lib/domain/money";
@@ -44,10 +43,9 @@ export async function addPriceBookItem(_prev: ActionState, formData: FormData): 
     keywords: i.keywords,
     notes: i.notes,
   });
-  const updated = await rebenchmarkOpenQuotes(db, ctx.orgId);
   await logAudit(db, ctx, `Added “${i.name}” to the price book (${formatMoney(i.low)}–${formatMoney(i.high)} per ${i.unit})`);
   revalidatePath("/", "layout");
-  return { ok: `Added. ${updated ? `${updated} line${updated === 1 ? "" : "s"} on open quotes now have a range.` : ""}` };
+  return { ok: `Added “${i.name}” to the price book.` };
 }
 
 export async function deletePriceBookItem(itemId: string): Promise<void> {
@@ -58,14 +56,7 @@ export async function deletePriceBookItem(itemId: string): Promise<void> {
     .where(and(eq(schema.priceBookItems.organizationId, ctx.orgId), eq(schema.priceBookItems.id, itemId)))
     .returning({ name: schema.priceBookItems.name });
   if (!item) return;
-  await rebenchmarkOpenQuotes(db, ctx.orgId);
   await logAudit(db, ctx, `Removed “${item.name}” from the price book`);
   revalidatePath("/", "layout");
 }
 
-export async function recheckOpenQuotes(): Promise<void> {
-  const { ctx, db } = await authorize("admin");
-  const updated = await rebenchmarkOpenQuotes(db, ctx.orgId);
-  await logAudit(db, ctx, `Re-checked open quotes against the price book (${updated} lines updated)`);
-  revalidatePath("/", "layout");
-}

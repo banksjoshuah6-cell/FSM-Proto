@@ -7,17 +7,12 @@ import { signOut } from "../(auth)/actions";
 
 function navFor(ctx: Ctx): NavItem[] {
   const items: NavItem[] = [
-    { href: "/dashboard", label: "Dashboard", icon: "dashboard" },
     { href: "/dispatch", label: "Dispatch", icon: "calendar" },
     { href: "/work-orders", label: "Work Orders", icon: "clipboard" },
     { href: "/deficiencies", label: "Deficiencies", icon: "alert" },
     { href: "/sales-orders", label: "Sales Orders", icon: "dollar" },
     { href: "/customers", label: "Customers", icon: "building" },
     { href: "/assets", label: "Assets", icon: "boxes" },
-    { href: "/quotes", label: "Quote Audit", icon: "scale" },
-    { href: "/invoices", label: "Invoices", icon: "file" },
-    { href: "/savings", label: "Savings Ledger", icon: "dollar" },
-    { href: "/capital", label: "Capital Planning", icon: "trending" },
     { href: "/price-book", label: "Price Book", icon: "tag" },
   ];
   if (can(ctx, "admin")) items.push({ href: "/import", label: "Import Data", icon: "upload" });

@@ -8,7 +8,7 @@ import { formatMoney } from "@/lib/domain/money";
 import { matchPhrases } from "@/lib/domain/pricebook";
 import { LINE_KIND_LABEL } from "@/lib/labels";
 import { listPriceBook } from "@/lib/queries";
-import { addPriceBookItem, deletePriceBookItem, recheckOpenQuotes } from "./actions";
+import { addPriceBookItem, deletePriceBookItem } from "./actions";
 import { PriceBookForm } from "./price-book-form";
 
 export const metadata: Metadata = { title: "Price book · Brazely" };
@@ -22,23 +22,14 @@ export default async function PriceBookPage() {
     <>
       <PageHeader
         title="Price book"
-        subtitle="Fair price ranges that quote lines are checked against. A line matches when its type fits and its description contains the name or a keyword."
-        actions={
-          isAdmin && (
-            <form action={recheckOpenQuotes}>
-              <SubmitButton variant="secondary" pendingText="Checking…">
-                Re-check open quotes
-              </SubmitButton>
-            </form>
-          )
-        }
+        subtitle="What you charge for the parts, labour and trips you do most often. A technician logs what they used; the price comes from here."
       />
       <div className="grid gap-4 lg:grid-cols-3">
         <div className="lg:col-span-2">
           {items.length === 0 ? (
             <EmptyState title="Your price book is empty">
-              Add fair ranges for the parts, labor rates, and trip charges you see most often, or import them from a spreadsheet. Quote lines without a match
-              aren&apos;t checked.
+              Add the parts, labour rates and trip charges you bill most often, or import them from a spreadsheet.
+              Anything a technician logs that is not in here reaches the office unpriced.
             </EmptyState>
           ) : (
             <div className="table-wrap">
@@ -48,7 +39,7 @@ export default async function PriceBookPage() {
                     <th>Part or service</th>
                     <th>Type</th>
                     <th>Category</th>
-                    <th className="num">Fair range</th>
+                    <th className="num">Price</th>
                     {isAdmin && <th />}
                   </tr>
                 </thead>
@@ -83,7 +74,7 @@ export default async function PriceBookPage() {
           )}
         </div>
         {isAdmin && (
-          <Card title="Add a fair price">
+          <Card title="Add a price">
             <PriceBookForm action={addPriceBookItem} categories={CATEGORY_NAMES} />
           </Card>
         )}

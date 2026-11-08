@@ -12,14 +12,12 @@ import { hashPassword, verifyPassword } from "@/lib/auth/password";
 import { authorize, logAudit, ROLE_LABELS, type Ctx } from "@/lib/dal";
 import { seedDemoData } from "@/lib/demo-data";
 import { todayIso } from "@/lib/domain/dates";
-import { formatMoney } from "@/lib/domain/money";
-import { fields, isUuid, optionalMoney } from "@/lib/validation";
+import { fields, isUuid } from "@/lib/validation";
 
 const ROLES = ["owner", "admin", "manager", "viewer", "technician"] as const;
 
 const OrgSchema = z.object({
   name: z.string().trim().min(2, "Enter the company name.").max(120),
-  subscriptionCost: optionalMoney,
 });
 
 export async function updateOrganization(_prev: ActionState, formData: FormData): Promise<ActionState> {
@@ -29,9 +27,9 @@ export async function updateOrganization(_prev: ActionState, formData: FormData)
   if (!parsed.success) return invalid(parsed.error, values);
   await db
     .update(schema.organizations)
-    .set({ name: parsed.data.name, subscriptionCostCents: parsed.data.subscriptionCost ?? 0 })
+    .set({ name: parsed.data.name })
     .where(eq(schema.organizations.id, ctx.orgId));
-  await logAudit(db, ctx, `Updated company settings (subscription ${formatMoney(parsed.data.subscriptionCost ?? 0)}/yr)`);
+  await logAudit(db, ctx, "Updated company settings");
   revalidatePath("/", "layout");
   return { ok: "Saved." };
 }
