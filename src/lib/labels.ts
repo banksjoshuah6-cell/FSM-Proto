@@ -1,0 +1,66 @@
+import type { CustomerStatus, LineKind, RecordStatus, SalesOrderStatus, SavingsType } from "@/db/schema";
+import type { BadgeTone } from "@/components/ui";
+
+export const RECORD_STATUS_LABEL: Record<RecordStatus, string> = {
+  pending: "Pending",
+  approved: "Approved",
+  declined: "Declined",
+  unpaid: "Unpaid",
+  paid: "Paid",
+};
+
+export const SAVINGS_TYPE_LABEL: Record<SavingsType, string> = {
+  quote_negotiated: "Quote negotiated",
+  warranty_recovered: "Warranty recovered",
+  repair_avoided: "Repair avoided",
+  duplicate_prevented: "Duplicate service prevented",
+  other: "Other",
+};
+
+export const LINE_KIND_LABEL: Record<LineKind, string> = {
+  part: "Part",
+  labor: "Labor",
+  travel: "Travel",
+  other: "Other",
+};
+
+export const LINE_KINDS: LineKind[] = ["part", "labor", "travel", "other"];
+
+export const CUSTOMER_STATUS_LABEL: Record<CustomerStatus, string> = {
+  active: "Active",
+  on_hold: "On hold",
+  inactive: "Inactive",
+};
+
+/**
+ * How qualified a technician is in a trade.
+ *
+ * This lives here rather than beside the form that edits it because every
+ * export of a "use client" module becomes a client reference when a Server
+ * Component imports it — a plain lookup table comes back as an opaque proxy and
+ * every lookup silently returns undefined.
+ */
+/**
+ * Status tones live beside their labels, not in the pages that render them.
+ * Both of these were duplicated across a list page and a detail page.
+ */
+export const CUSTOMER_STATUS_TONE: Record<CustomerStatus, BadgeTone> = {
+  active: "green",
+  on_hold: "amber",
+  inactive: "gray",
+};
+
+export const SALES_ORDER_STATUS_TONE: Record<SalesOrderStatus, BadgeTone> = {
+  draft: "amber",
+  ready: "green",
+  invoiced: "blue",
+  cancelled: "gray",
+};
+
+export const TECHNICIAN_LEVEL_LABEL: Record<number, string> = {
+  1: "Helper",
+  2: "Journeyman",
+  3: "Lead",
+};
+
+export const TECHNICIAN_LEVELS = [1, 2, 3] as const;

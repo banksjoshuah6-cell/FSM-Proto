@@ -1,0 +1,348 @@
+import "server-only";
+import { and, asc, desc, eq, isNull, lte } from "drizzle-orm";
+import { schema, type Db } from "@/db";
+import type { VisitOutcome, VisitStatus, WorkOrderPriority } from "@/db/schema";
+
+// What a technician's phone needs. Deliberately a small, flat, serialisable
+// shape rather than the board's: this is the payload the app caches and later
+// reads offline, so every field has to be worth its bytes and nothing may be a
+// Drizzle object with methods on it.
+
+const {
+  visits,
+  workOrders,
+  customers,
+  locations,
+  assets,
+  trades,
+  technicians,
+  timeEntries,
+  visitParts,
+  visitNotes,
+  attachments,
+  visitSignoffs,
+  serviceRecords,
+  deficiencies,
+  priceBookItems,
+} = schema;
+
+export interface FieldVisit {
+  id: string;
+  workOrderId: string;
+  seq: number;
+  status: VisitStatus;
+  scheduledDate: string | null;
+  startMinute: number | null;
+  durationMinutes: number;
+  arrivalWindowMinutes: number;
+  lockVersion: number;
+  outcome: VisitOutcome | null;
+  workPerformed: string;
+  recommendations: string;
+  arrivedAt: string | null;
+  completedAt: string | null;
+  heldAt: string | null;
+
+  number: string;
+  title: string;
+  reportedProblem: string;
+  priority: WorkOrderPriority;
+  poNumber: string;
+  nteCents: number | null;
+
+  customerName: string | null;
+  siteName: string | null;
+  siteAddress: string | null;
+  siteContactName: string | null;
+  siteContactPhone: string | null;
+  siteAccessNotes: string | null;
+
+  assetId: string | null;
+  assetName: string | null;
+  assetCategory: string | null;
+  assetManufacturer: string | null;
+  assetModel: string | null;
+  assetSerial: string | null;
+  tradeName: string | null;
+}
+
+/** The technician profile behind a signed-in user, or null if they have none. */
+export async function getTechnicianForUser(db: Db, orgId: string, userId: string) {
+  const [row] = await db
+    .select({
+      id: technicians.id,
+      displayName: technicians.displayName,
+      shiftStartMinute: technicians.shiftStartMinute,
+      shiftEndMinute: technicians.shiftEndMinute,
+      active: technicians.active,
+    })
+    .from(technicians)
+    .where(and(eq(technicians.organizationId, orgId), eq(technicians.userId, userId)))
+    .limit(1);
+  return row ?? null;
+}
+
+const visitSelection = {
+  id: visits.id,
+  workOrderId: visits.workOrderId,
+  seq: visits.seq,
+  status: visits.status,
+  scheduledDate: visits.scheduledDate,
+  startMinute: visits.startMinute,
+  durationMinutes: visits.durationMinutes,
+  arrivalWindowMinutes: visits.arrivalWindowMinutes,
+  lockVersion: visits.lockVersion,
+  outcome: visits.outcome,
+  workPerformed: visits.workPerformed,
+  recommendations: visits.recommendations,
+  arrivedAt: visits.arrivedAt,
+  completedAt: visits.completedAt,
+  heldAt: visits.heldAt,
+  number: workOrders.number,
+  title: workOrders.title,
+  reportedProblem: workOrders.reportedProblem,
+  priority: workOrders.priority,
+  poNumber: workOrders.poNumber,
+  nteCents: workOrders.nteCents,
+  customerName: customers.name,
+  siteName: locations.name,
+  siteAddress: locations.address,
+  siteContactName: locations.contactName,
+  siteContactPhone: locations.contactPhone,
+  siteAccessNotes: locations.accessNotes,
+  assetId: assets.id,
+  assetName: assets.name,
+  assetCategory: assets.category,
+  assetManufacturer: assets.manufacturer,
+  assetModel: assets.model,
+  assetSerial: assets.serial,
+  tradeName: trades.name,
+};
+
+function fieldVisitQuery(db: Db) {
+  return db
+    .select(visitSelection)
+    .from(visits)
+    .innerJoin(workOrders, eq(workOrders.id, visits.workOrderId))
+    .leftJoin(customers, eq(customers.id, workOrders.customerId))
+    .leftJoin(locations, eq(locations.id, workOrders.locationId))
+    .leftJoin(assets, eq(assets.id, workOrders.assetId))
+    .leftJoin(trades, eq(trades.id, workOrders.tradeId));
+}
+
+/** Dates are sent as plain strings so the payload survives JSON unchanged. */
+function toFieldVisit(row: Record<string, unknown>): FieldVisit {
+  const arrivedAt = row.arrivedAt as Date | null;
+  const completedAt = row.completedAt as Date | null;
+  const heldAt = row.heldAt as Date | null;
+  return {
+    ...(row as unknown as FieldVisit),
+    arrivedAt: arrivedAt ? arrivedAt.toISOString() : null,
+    completedAt: completedAt ? completedAt.toISOString() : null,
+    heldAt: heldAt ? heldAt.toISOString() : null,
+  };
+}
+
+/** Statuses a technician never sees: not theirs to do, or already called off. */
+const HIDDEN_FROM_FIELD: VisitStatus[] = ["unassigned", "cancelled"];
+
+/** Jobs a technician is finished with. Still shown for the day, never carried over. */
+const FINISHED: VisitStatus[] = ["completed", "cancelled"];
+
+/**
+ * What is on a technician's phone.
+ *
+ * The rule is the date, not the status: anything on today's board is theirs to
+ * work, the moment dispatch puts it there. No send step, because a dispatcher
+ * building today's run is making decisions the technician needs now.
+ *
+ * Tomorrow is deliberately absent. Dispatch rearranges future days constantly
+ * and none of that churn is a technician's problem, so the phone shows one day
+ * and the work still open from before it.
+ */
+export async function loadTechnicianDay(db: Db, orgId: string, technicianId: string, today: string): Promise<FieldVisit[]> {
+  const rows = await fieldVisitQuery(db)
+    .where(
+      and(
+        eq(visits.organizationId, orgId),
+        eq(visits.technicianId, technicianId),
+        lte(visits.scheduledDate, today),
+        // Parked by dispatch: still open, still assigned, deliberately not on
+        // the phone until somebody releases it.
+        isNull(visits.heldAt),
+      ),
+    )
+    .orderBy(asc(visits.scheduledDate), asc(visits.startMinute));
+
+  return rows
+    .filter((r) => {
+      if (HIDDEN_FROM_FIELD.includes(r.status)) return false;
+      if (r.scheduledDate === today) return true;
+      // An earlier job that was never finished stays until it is. Dropping it
+      // at midnight would mean a technician who forgot to close a job at six
+      // o'clock could never close it, and the office would never be paid for it.
+      return !FINISHED.includes(r.status);
+    })
+    .map(toFieldVisit);
+}
+
+/** Jobs from before today that the technician still has to close out. */
+export function carriedOver(dayVisits: FieldVisit[], today: string): FieldVisit[] {
+  return dayVisits.filter((v) => v.scheduledDate !== null && v.scheduledDate < today);
+}
+
+export async function getFieldVisit(db: Db, orgId: string, technicianId: string, visitId: string): Promise<FieldVisit | null> {
+  const [row] = await fieldVisitQuery(db)
+    .where(and(eq(visits.organizationId, orgId), eq(visits.id, visitId), eq(visits.technicianId, technicianId)))
+    .limit(1);
+  return row ? toFieldVisit(row) : null;
+}
+
+export interface VisitWork {
+  timeEntries: {
+    id: string;
+    /** The phone's own id for the entry: what a time.stop has to carry to close it. */
+    clientId: string;
+    kind: "travel" | "labor" | "break";
+    startedAt: string;
+    endedAt: string | null;
+    minutes: number | null;
+    billable: boolean;
+    note: string;
+  }[];
+  parts: { id: string; description: string; kind: string; quantity: number; unitPriceCents: number | null; source: string }[];
+  notes: { id: string; body: string; visibility: string; createdAt: string }[];
+  photos: { id: string; label: string; kind: string; createdAt: string }[];
+  deficiencies: {
+    id: string;
+    /** The phone's own id for the row: how an edit addresses it. */
+    clientId: string;
+    title: string;
+    detail: string;
+    severity: string;
+    status: string;
+    estimateCents: number | null;
+    partsNeeded: string;
+  }[];
+  signoff: { signerName: string; signerTitle: string; signedAt: string } | null;
+}
+
+/** Everything recorded against one visit, for the job screen. */
+export async function loadVisitWork(db: Db, orgId: string, visitId: string): Promise<VisitWork> {
+  const [entries, parts, notes, photos, found, signoff] = await Promise.all([
+    db
+      .select()
+      .from(timeEntries)
+      .where(and(eq(timeEntries.organizationId, orgId), eq(timeEntries.visitId, visitId)))
+      .orderBy(asc(timeEntries.startedAt)),
+    db
+      .select()
+      .from(visitParts)
+      .where(and(eq(visitParts.organizationId, orgId), eq(visitParts.visitId, visitId)))
+      .orderBy(asc(visitParts.createdAt)),
+    db
+      .select()
+      .from(visitNotes)
+      .where(and(eq(visitNotes.organizationId, orgId), eq(visitNotes.visitId, visitId)))
+      .orderBy(asc(visitNotes.createdAt)),
+    db
+      .select()
+      .from(attachments)
+      .where(and(eq(attachments.organizationId, orgId), eq(attachments.visitId, visitId)))
+      .orderBy(asc(attachments.createdAt)),
+    db
+      .select({
+        id: deficiencies.id,
+        clientId: deficiencies.clientId,
+        title: deficiencies.title,
+        detail: deficiencies.detail,
+        severity: deficiencies.severity,
+        status: deficiencies.status,
+        estimateCents: deficiencies.estimateCents,
+        partsNeeded: deficiencies.partsNeeded,
+      })
+      .from(deficiencies)
+      .where(and(eq(deficiencies.organizationId, orgId), eq(deficiencies.visitId, visitId)))
+      .orderBy(asc(deficiencies.reportedAt)),
+    db
+      .select()
+      .from(visitSignoffs)
+      .where(and(eq(visitSignoffs.organizationId, orgId), eq(visitSignoffs.visitId, visitId)))
+      .limit(1),
+  ]);
+
+  return {
+    timeEntries: entries.map((e) => ({
+      id: e.id,
+      clientId: e.clientId,
+      kind: e.kind,
+      startedAt: e.startedAt.toISOString(),
+      endedAt: e.endedAt ? e.endedAt.toISOString() : null,
+      minutes: e.minutes,
+      billable: e.billable,
+      note: e.note,
+    })),
+    parts: parts.map((p) => ({
+      id: p.id,
+      description: p.description,
+      kind: p.kind,
+      quantity: p.quantity,
+      unitPriceCents: p.unitPriceCents,
+      source: p.source,
+    })),
+    notes: notes.map((n) => ({
+      id: n.id,
+      body: n.body,
+      visibility: n.visibility,
+      createdAt: n.createdAt.toISOString(),
+    })),
+    photos: photos
+      .filter((a) => a.kind !== "signature")
+      .map((a) => ({ id: a.id, label: a.label, kind: a.kind, createdAt: a.createdAt.toISOString() })),
+    deficiencies: found,
+    signoff: signoff[0]
+      ? {
+          signerName: signoff[0].signerName,
+          signerTitle: signoff[0].signerTitle,
+          signedAt: signoff[0].signedAt.toISOString(),
+        }
+      : null,
+  };
+}
+
+/**
+ * The last few things anyone did to this piece of equipment. Genuinely useful
+ * standing in front of it, and the one place the field app borrows from the
+ * financial side of the product.
+ */
+export async function recentAssetHistory(db: Db, orgId: string, assetId: string, limit = 3) {
+  const rows = await db
+    .select({
+      id: serviceRecords.id,
+      kind: serviceRecords.kind,
+      vendorName: serviceRecords.vendorName,
+      issuedOn: serviceRecords.issuedOn,
+      description: serviceRecords.description,
+      totalCents: serviceRecords.totalCents,
+    })
+    .from(serviceRecords)
+    .where(and(eq(serviceRecords.organizationId, orgId), eq(serviceRecords.assetId, assetId)))
+    .orderBy(desc(serviceRecords.issuedOn))
+    .limit(limit);
+  return rows;
+}
+
+/** The price book as a flat picker list for the technician's parts search. */
+export async function listFieldPriceBook(db: Db, orgId: string) {
+  const rows = await db
+    .select({
+      id: priceBookItems.id,
+      name: priceBookItems.name,
+      kind: priceBookItems.kind,
+      unit: priceBookItems.unit,
+    })
+    .from(priceBookItems)
+    .where(eq(priceBookItems.organizationId, orgId))
+    .orderBy(asc(priceBookItems.name));
+  return rows;
+}

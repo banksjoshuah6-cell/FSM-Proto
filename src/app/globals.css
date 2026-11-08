@@ -1,0 +1,415 @@
+@import "tailwindcss";
+
+/* Copper & Graphite.
+   ===================================================================
+   The instrument panel of a refrigeration tech: a brazed-copper accent,
+   graphite and bone neutrals, and figures set in mono so a column of money or
+   times lines up. Every other product in this category is a saturated blue,
+   green or orange on white; none of them owns warm metal.
+
+   Two rules this palette lives by, both of them contrast arithmetic rather
+   than taste (the ratios are pinned in src/lib/domain/contrast.test.ts):
+
+   1. `brand` is for fills, borders, icons and large type. It is 3.4:1 on
+      `paper`, so it must never carry small text. `brand-deep` is the text
+      variant at 6:1, and it is what the primary button is filled with —
+      white on `brand` is only 3.9:1 and fails a 13px label.
+   2. The status colours are dark here because in the light theme they are
+      read as *text* on a pale wash. The brighter versions of the same hues
+      live in the dark theme below, where they are text on near-black. */
+@theme {
+  --color-ink: #1b1d21; /* Graphite */
+  --color-ink-soft: #5e6670; /* Gauge Steel */
+  --color-ink-faint: #7b838d;
+  --color-paper: #f3efe6; /* Bone — warmer than SaaS white */
+  --color-surface: #fffdf8; /* cards, inputs, buttons */
+  --color-line: #dfd8ca;
+
+  --color-brand: #c2683a; /* Brazed Copper — fills and large type */
+  --color-brand-deep: #8e4524; /* Copper Deep — all small text */
+  --color-brand-pale: #f7e3d7;
+  --color-on-fill: #ffffff; /* text on any saturated fill */
+
+  --color-accent: #2f6a96; /* Cold Blue — en route, refrigeration, the now line */
+  --color-accent-pale: #e4eef6;
+
+  --color-ok: #1f7a4d; /* Run Green */
+  --color-ok-pale: #e6f4ec;
+  --color-warn: #8a6300; /* Caution Amber */
+  --color-warn-pale: #f7edd5;
+  --color-bad: #a8321f; /* Fault Red */
+  --color-bad-pale: #fae5e0;
+
+  /* The dark chrome the office app is framed in. Previously one bare `navy`
+     token plus four arbitrary slate-blues typed straight into className. */
+  --color-chrome: #15171a;
+  --color-chrome-text: #f3efe6;
+  --color-chrome-dim: #a8a29a;
+  --color-chrome-line: #34373d;
+
+  /* Crisper than the 12–16px rounding the friendly SMB apps use. */
+  --radius-card: 6px;
+  --radius-control: 5px;
+  --radius-chip: 3px;
+
+  /* The families are loaded by next/font in src/app/layout.tsx and self-hosted,
+     so there is no network request and no layout shift. The stacks after them
+     are what renders if that ever fails. */
+  --font-sans: var(--font-plex-sans), -apple-system, BlinkMacSystemFont, "Segoe UI", Helvetica, Arial, sans-serif;
+  --font-mono: var(--font-plex-mono), ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+}
+
+/* Night Shift — the dispatch board.
+   ===================================================================
+   The same token names re-valued, which is the whole reason this costs so
+   little: Tailwind compiles `bg-ok-pale` to `var(--color-ok-pale)`, so
+   re-declaring the property under this attribute re-points every utility
+   inside the subtree. No dark: variants, no second set of classes.
+
+   One wart to know about, the price of not renaming 17 tokens across 43
+   files: in here `-pale` means a dark tint, and `-deep` means *lighter*
+   than its base, because its job is "the variant with enough contrast
+   against the background" and the background is now near-black. */
+[data-theme="dark"] {
+  color-scheme: dark;
+
+  --color-ink: #f5f7fa; /* Paper — text inverts */
+  --color-ink-soft: #9aa4b2; /* Fog */
+  --color-ink-faint: #6b7684;
+  --color-paper: #0e1116; /* Void */
+  --color-surface: #171c23; /* Panel */
+  --color-line: #232a33; /* Rail */
+
+  --color-brand: #c6f432; /* Phosphor — active */
+  --color-brand-deep: #d8ff5c;
+  --color-brand-pale: #1e2a0c;
+  --color-on-fill: #1b1d21; /* the fills are bright here, so the text is dark */
+
+  --color-accent: #7cc7ff; /* Ice */
+  --color-accent-pale: #10243a;
+
+  --color-ok: #4ade94;
+  --color-ok-pale: #10291e;
+  --color-warn: #f5c04a;
+  --color-warn-pale: #2e2410;
+  --color-bad: #ff6a3d; /* Signal Orange — SLA breach */
+  --color-bad-pale: #30150e;
+}
+
+:root {
+  color-scheme: light;
+}
+
+body {
+  background: var(--color-paper);
+  color: var(--color-ink);
+  font-family: var(--font-sans);
+  -webkit-font-smoothing: antialiased;
+}
+
+@layer components {
+  .card {
+    background: var(--color-surface);
+    border: 1px solid var(--color-line);
+    border-radius: var(--radius-card);
+    padding: 1rem 1.25rem;
+  }
+  .label {
+    display: block;
+    margin-bottom: 0.375rem;
+    font-size: 12.5px;
+    font-weight: 600;
+    color: var(--color-ink);
+  }
+  .input {
+    width: 100%;
+    border: 1px solid var(--color-line);
+    border-radius: var(--radius-control);
+    background: var(--color-surface);
+    padding: 0.5rem 0.75rem;
+    font-size: 14px;
+    color: var(--color-ink);
+    outline: none;
+  }
+  .input:focus {
+    border-color: var(--color-brand);
+    box-shadow: 0 0 0 3px color-mix(in srgb, var(--color-brand) 22%, transparent);
+  }
+  .btn {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    gap: 0.375rem;
+    border: 1px solid transparent;
+    border-radius: var(--radius-control);
+    padding: 0.5rem 0.9rem;
+    font-size: 13px;
+    font-weight: 600;
+    white-space: nowrap;
+    cursor: pointer;
+    transition: background-color 0.15s;
+  }
+  .btn:disabled {
+    cursor: not-allowed;
+    opacity: 0.6;
+  }
+  /* Filled with the deep copper, not the brand copper: white on #c2683a is
+     3.9:1, which fails AA for a 13px label. The brighter copper is the hover. */
+  .btn-primary {
+    background: var(--color-brand-deep);
+    color: var(--color-on-fill);
+  }
+  .btn-primary:hover:not(:disabled) {
+    background: var(--color-brand);
+  }
+  .btn-secondary {
+    background: var(--color-surface);
+    border-color: var(--color-line);
+    color: var(--color-ink);
+  }
+  .btn-secondary:hover:not(:disabled) {
+    background: var(--color-paper);
+  }
+  .btn-danger {
+    background: var(--color-bad-pale);
+    color: var(--color-bad);
+  }
+  .btn-accent {
+    background: var(--color-accent);
+    color: var(--color-on-fill);
+  }
+  .btn-success {
+    background: var(--color-ok);
+    color: var(--color-on-fill);
+  }
+  .table-wrap {
+    overflow-x: auto;
+    background: var(--color-surface);
+    border: 1px solid var(--color-line);
+    border-radius: var(--radius-card);
+  }
+  .table {
+    width: 100%;
+    border-collapse: collapse;
+    font-size: 14px;
+  }
+  .table th {
+    background: var(--color-brand-pale);
+    color: var(--color-brand-deep);
+    padding: 0.6rem 1rem;
+    text-align: left;
+    font-size: 12px;
+    font-weight: 600;
+    white-space: nowrap;
+  }
+  .table td {
+    border-top: 1px solid var(--color-line);
+    padding: 0.7rem 1rem;
+    vertical-align: middle;
+  }
+  .num {
+    text-align: right;
+    font-family: var(--font-mono);
+    font-variant-numeric: tabular-nums;
+    white-space: nowrap;
+  }
+  .link {
+    color: var(--color-brand-deep);
+    font-weight: 500;
+  }
+  .link:hover {
+    text-decoration: underline;
+  }
+
+  /* --- schedule board ---------------------------------------------------
+     All geometry comes from custom properties set once on .board-grid, so a
+     card is positioned with pure CSS arithmetic and the time gridlines are a
+     single repeating gradient rather than one DOM node per tick. A day with
+     twelve technicians and sixty visits is about 150 elements. */
+  .board-grid {
+    --px-per-minute: 1.6;
+    --window-start: 390;
+    --lane-h: 44px;
+    --row-pad: 4px;
+    position: relative;
+  }
+  .board-row {
+    position: relative;
+    border-top: 1px solid var(--color-line);
+    background-image: repeating-linear-gradient(
+        to right,
+        var(--color-line) 0 1px,
+        transparent 1px calc(60 * var(--px-per-minute) * 1px)
+      ),
+      repeating-linear-gradient(
+        to right,
+        color-mix(in srgb, var(--color-line) 45%, transparent) 0 1px,
+        transparent 1px calc(15 * var(--px-per-minute) * 1px)
+      );
+    background-position: calc(var(--window-start) * var(--px-per-minute) * -1px) 0;
+  }
+  .board-row:nth-child(even) {
+    background-color: color-mix(in srgb, var(--color-paper) 55%, var(--color-surface));
+  }
+  .board-card {
+    position: absolute;
+    top: calc(var(--lane) * var(--lane-h) + var(--row-pad));
+    left: calc((var(--start) - var(--window-start)) * var(--px-per-minute) * 1px);
+    width: calc(var(--dur) * var(--px-per-minute) * 1px - 3px);
+    height: calc(var(--lane-h) - var(--row-pad) * 2);
+    overflow: hidden;
+    border-radius: var(--radius-control);
+    border: 1px solid var(--color-line);
+    border-left-width: 4px;
+    padding: 3px 6px;
+    font-size: 11.5px;
+    line-height: 1.25;
+    text-align: left;
+    cursor: grab;
+    touch-action: none;
+    user-select: none;
+  }
+  .board-card:focus-visible {
+    outline: 2px solid var(--color-brand);
+    outline-offset: 1px;
+  }
+  .board-card[data-dragging="true"] {
+    opacity: 0.4;
+  }
+  .board-card[data-pending="true"] {
+    opacity: 0.6;
+  }
+  /* A job dispatch has parked: still on the board, visibly not live work. */
+  .board-card-held {
+    background-color: var(--color-surface);
+    background-image: repeating-linear-gradient(
+      45deg,
+      color-mix(in srgb, var(--color-line) 70%, transparent) 0 6px,
+      transparent 6px 12px
+    );
+    opacity: 0.75;
+  }
+  /* The stretch handles. A 6px invisible strip was technically a feature and
+     practically not one: nothing showed it was there and nobody could hit it.
+     Now there is one on each edge, 10px wide, with a visible bar once the card
+     is hovered or focused — and 16px on a touchscreen, where there is no hover
+     to reveal anything and a fingertip is the target. */
+  .board-grip {
+    position: absolute;
+    top: 0;
+    width: 12px;
+    height: 100%;
+    cursor: ew-resize;
+    touch-action: none;
+    opacity: 0;
+    transition: opacity 120ms ease;
+  }
+  .board-grip-start {
+    left: 0;
+  }
+  .board-grip-end {
+    right: 0;
+  }
+  /* The bar sits at the outer end of its handle, hard against the card edge,
+     so what you aim at and what you can grab are the same place. The card
+     clips its children, and its left border is 4px of status colour, so the
+     handle itself cannot reach past that — hence a wide handle rather than an
+     offset one. */
+  .board-grip::after {
+    content: "";
+    position: absolute;
+    top: 50%;
+    width: 3px;
+    height: 60%;
+    transform: translateY(-50%);
+    border-radius: 2px;
+    background: var(--color-brand-deep);
+  }
+  .board-grip-start::after {
+    left: 1px;
+  }
+  .board-grip-end::after {
+    right: 1px;
+  }
+  .board-card:hover .board-grip,
+  .board-card:focus-visible .board-grip,
+  .board-grip:hover {
+    opacity: 0.9;
+  }
+  @media (pointer: coarse) {
+    .board-grip {
+      width: 18px;
+      opacity: 0.55;
+    }
+  }
+  .board-ghost {
+    position: fixed;
+    z-index: 50;
+    pointer-events: none;
+    opacity: 0.9;
+    box-shadow: 0 4px 14px color-mix(in srgb, var(--color-ink) 28%, transparent);
+  }
+  /* The drop preview also reads out the time it would land on, so stretching a
+     card tells you what you are booking rather than leaving you to count
+     gridlines afterwards. */
+  .board-preview {
+    position: absolute;
+    font-family: var(--font-mono);
+    top: var(--row-pad);
+    height: calc(var(--lane-h) - var(--row-pad) * 2);
+    border-radius: var(--radius-control);
+    border: 2px dashed var(--color-brand);
+    background: var(--color-brand-pale);
+    pointer-events: none;
+    z-index: 40;
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    overflow: hidden;
+    white-space: nowrap;
+    padding: 0 4px;
+    font-size: 11px;
+    font-weight: 600;
+    color: var(--color-brand-deep);
+  }
+  .board-now {
+    position: absolute;
+    top: 0;
+    bottom: 0;
+    width: 1px;
+    background: var(--color-accent);
+    pointer-events: none;
+    z-index: 5;
+  }
+  .board-now::before {
+    content: "";
+    position: absolute;
+    top: 0;
+    left: -3px;
+    width: 7px;
+    height: 7px;
+    border-radius: 50%;
+    background: var(--color-accent);
+  }
+  .load-bar {
+    height: 3px;
+    border-radius: 2px;
+    background: var(--color-line);
+    overflow: hidden;
+  }
+  .load-bar > span {
+    display: block;
+    height: 100%;
+  }
+  .chip {
+    display: inline-flex;
+    align-items: center;
+    border-radius: var(--radius-chip);
+    padding: 0 3px;
+    font-size: 9.5px;
+    font-weight: 700;
+    letter-spacing: 0.02em;
+    background: var(--color-paper);
+    color: var(--color-ink-soft);
+  }
+}
