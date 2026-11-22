@@ -15,6 +15,8 @@ const SHOTS = process.argv[3] ?? path.join(process.cwd(), ".data", "smoke");
 mkdirSync(SHOTS, { recursive: true });
 
 const run = Date.now().toString(36);
+let quoteUrl = "";
+let standaloneQuoteUrl = "";
 const owner = { email: `owner-${run}@example.com`, password: "smoke-test-pass-1" };
 const results = [];
 const problems = [];
@@ -1195,10 +1197,25 @@ await step("a deficiency is written up for the office", async () => {
   await page.getByLabel("What is wrong").fill("Condenser coil badly corroded");
   await page.getByLabel("How bad").selectOption("failing");
   await page.getByLabel("Detail").fill("Will fail within the year. Needs a replacement coil and a day on site.");
-  await page.getByLabel("Parts needed").fill("Condenser coil, 1x");
+  // Each part the technician looked up, with the number that actually gets
+  // ordered and what they found it for.
+  await page.getByRole("button", { name: "Add a part" }).click();
+  await page.getByLabel("Part 1 description").fill("Condenser coil");
+  await page.getByLabel("Part 1 number").fill("CC-4471");
+  await page.getByLabel("Part 1 cost").fill("1200");
+  await page.getByRole("button", { name: "Add another part" }).click();
+  await page.getByLabel("Part 2 description").fill("Contactor");
+  await page.getByLabel("Part 2 number").fill("CN-22");
+  await page.getByLabel("Part 2 quantity").fill("2");
+  await page.getByLabel("Part 2 cost").fill("85");
+  await page.getByLabel("Estimated hours").fill("3");
   await page.getByLabel("Rough cost").fill("2400");
   await page.getByRole("button", { name: "Write it up" }).click();
   await expectText("Condenser coil badly corroded");
+  // Read back on the phone, so the technician can see what they committed to.
+  await expectText("Condenser coil (CC-4471)");
+  await expectText("2 x Contactor (CN-22)");
+  await expectText("About 3 h of labour");
 });
 
 await step("a technician can correct a deficiency they already wrote up", async () => {
@@ -1210,7 +1227,10 @@ await step("a technician can correct a deficiency they already wrote up", async 
   if ((await form.getByLabel("Rough cost").inputValue()) !== "2400.00") {
     throw new Error(`the estimate came back as ${await form.getByLabel("Rough cost").inputValue()}`);
   }
-  if ((await form.getByLabel("Parts needed").inputValue()) !== "Condenser coil, 1x") throw new Error("parts needed did not come back");
+  // The parts list comes back as rows, not as text to retype.
+  if ((await form.getByLabel("Part 1 number").inputValue()) !== "CC-4471") throw new Error("part number did not come back");
+  if ((await form.getByLabel("Part 2 quantity").inputValue()) !== "2") throw new Error("part quantity did not come back");
+  if ((await form.getByLabel("Estimated hours").inputValue()) !== "3") throw new Error("estimated hours did not come back");
   await form.getByLabel("What is wrong").fill("Condenser coil badly corroded — rechecked, worse than first thought");
   await form.getByLabel("How bad").selectOption("safety");
   await form.getByLabel("Rough cost").fill("3150");
@@ -1316,11 +1336,153 @@ await step("the deficiency is waiting in the office triage queue", async () => {
   // The severity the technician corrected it to, not the one first written:
   // this is what proves the edit reached the office.
   await expectText("Safety");
-  await expectText("Condenser coil, 1x");
+  // The parts the technician priced up, reaching the office as a list rather
+  // than a sentence somebody has to interpret.
+  await expectText("Condenser coil (CC-4471)");
+  await expectText("2 x Contactor (CN-22)");
+  await expectText("About 3 h of labour");
   await shot("deficiencies");
 });
 
+await step("a write-up can be quoted, and the quote is addressed to the right customer", async () => {
+  await page.locator("section", { hasText: "Condenser coil badly corroded" })
+    .first()
+    .getByRole("button", { name: "Quote this" })
+    .click();
+  await page.waitForURL(/\/quotes\/[0-9a-f-]{36}$/);
+  quoteUrl = page.url();
+  await expectText("Condenser coil badly corroded");
+  await expectText("Draft");
+  // The write-up it came from is named on the quote, so the office can see
+  // which of the technician's findings this is pricing.
+  await expectText("Raised from the write-up");
+});
+
+await step("the quoted write-up no longer sits in the queue as untriaged", async () => {
+  await page.goto(`${BASE}/deficiencies`);
+  await expectText("Quoted");
+});
+
+await step("every part the technician listed arrives as its own quote line", async () => {
+  await page.goto(quoteUrl);
+  // Not one lump of "$2,400 of work": the customer gets a list they can read,
+  // each part carrying the number it will be ordered under.
+  await expectText("Condenser coil (CC-4471)");
+  await expectText("$1,200.00");
+  await expectText("Contactor (CN-22)");
+  await expectText("$170.00");
+  // The hours came over too, unpriced: the technician estimates time, the
+  // office decides what an hour is worth.
+  await expectText("Labour (estimated)");
+});
+
+await step("the office prices the labour the technician could not", async () => {
+  const labour = page.locator("tr", { hasText: "Labour (estimated)" }).first();
+  await labour.getByRole("button", { name: "Edit" }).click();
+  await page.getByLabel("Unit price").fill("95");
+  await page.getByRole("button", { name: "Save", exact: true }).click();
+  await expectText("$285.00");
+});
+
+await step("the quote comes with an email ready to send", async () => {
+  // The whole sending mechanism is copy-and-paste into the office's own mail
+  // client, so the text itself is the feature and has to be right.
+  const body = await page.locator("#quote-body").inputValue();
+  // Both parts by name and number, the hours at the rate the office set, and
+  // a total that adds up: 1,200 + (2 x 85) + (3 x 95). Stated to the cent,
+  // because this is the figure the customer is agreeing to.
+  for (const expected of [
+    "Here is our quote for",
+    "Condenser coil (CC-4471): $1,200.00",
+    "2 x Contactor (CN-22): $170.00",
+    "3 x Labour (estimated): $285.00",
+    "Total: $1,655.00",
+    "Reply to this email to approve",
+  ]) {
+    if (!body.includes(expected)) throw new Error(`quote email is missing ${JSON.stringify(expected)}`);
+  }
+  if (/<[a-z/]/i.test(body)) throw new Error("quote email contains markup");
+  const subject = await page.locator("#quote-subject").inputValue();
+  // Number, then the work, then the company — the title carries the
+  // technician's own correction, so match its start rather than the whole of it.
+  if (!/^QT-\d+ - Condenser coil badly corroded/.test(subject)) throw new Error(`unexpected subject: ${subject}`);
+  if (!subject.endsWith(`Smoke Test Co ${run}`)) throw new Error(`subject does not name the company: ${subject}`);
+  await shot("quote");
+});
+
+await step("marking it sent moves it to awaiting a decision", async () => {
+  await page.getByLabel("Sent to").fill("dana@riverside.example");
+  await page.getByRole("button", { name: "Mark as sent" }).click();
+  await expectText("Awaiting decision");
+  await expectText("dana@riverside.example");
+});
+
+await step("a quote awaiting a decision cannot have its lines changed", async () => {
+  // It has left the building; the customer is deciding on these numbers.
+  if (await page.getByRole("button", { name: "Add line" }).count()) {
+    throw new Error("a sent quote still offers an Add line form");
+  }
+});
+
+await step("the customer's answer is recorded against the quote", async () => {
+  await page.getByLabel("Who approved it").fill("Dana Pike");
+  await page.getByLabel("Note").fill("Approved by reply, go ahead");
+  await page.getByRole("button", { name: "Record approval" }).click();
+  await expectText("Approved");
+  await expectText("Dana Pike");
+  await expectText("Approved by reply, go ahead");
+});
+
+await step("approving the quote marks the write-up approved too", async () => {
+  // One answer, two places it matters: the triage queue must not still show
+  // this as waiting to be priced.
+  await page.goto(`${BASE}/deficiencies`);
+  await expectText("Approved");
+});
+
+await step("a quote can be raised from nothing, for work nobody has written up", async () => {
+  await page.goto(`${BASE}/quotes/new`);
+  await page.getByLabel("What are you quoting for?").fill(`Annual service contract ${run}`);
+  await page.getByLabel("Covering note").fill("Four visits a year, filters and belts included.");
+  await page.getByRole("button", { name: "Start quote" }).click();
+  await page.waitForURL(/\/quotes\/[0-9a-f-]{36}$/);
+  standaloneQuoteUrl = page.url();
+  await expectText(`Annual service contract ${run}`);
+});
+
+await step("an approved quote turns into a job with the agreed price as its ceiling", async () => {
+  await page.getByLabel("What").fill("Service contract, year one");
+  await page.getByLabel("Quantity").fill("4");
+  await page.getByLabel("Price each ($)").fill("600");
+  await page.getByRole("button", { name: "Add line" }).click();
+  await expectText("$2,400.00");
+
+  await page.getByRole("button", { name: "Mark as sent" }).click();
+  await expectText("Awaiting decision");
+  await page.getByLabel("Who approved it").fill("Lou Marsh");
+  await page.getByRole("button", { name: "Record approval" }).click();
+  await expectText("Approved");
+
+  await page.getByRole("button", { name: "Raise work order" }).click();
+  await page.waitForURL(/\/work-orders\/[0-9a-f-]{36}$/);
+  await expectText(`Annual service contract ${run}`);
+  // What the customer agreed to pay became the job's not-to-exceed, so a
+  // technician cannot quietly run past the number somebody signed off.
+  // Whole dollars here: that is how the work order renders money.
+  await expectText("$2,400");
+  await expectText("Waiting in the dispatch backlog");
+});
+
+await step("work can only be raised from a quote once", async () => {
+  await page.goto(standaloneQuoteUrl);
+  await expectText("Work raised as");
+  if (await page.getByRole("button", { name: "Raise work order" }).count()) {
+    throw new Error("a quote that has already produced a job still offers Raise work order");
+  }
+});
+
 await step("raising a work order from a deficiency creates a job in the backlog", async () => {
+  await page.goto(`${BASE}/deficiencies`);
   await page.locator("section", { hasText: "Condenser coil badly corroded" })
     .first()
     .getByRole("button", { name: "Raise work order" })

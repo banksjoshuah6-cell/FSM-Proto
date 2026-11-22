@@ -1,4 +1,4 @@
-import type { CustomerStatus, LineKind, SalesOrderStatus } from "@/db/schema";
+import type { CustomerStatus, LineKind, QuoteStatus, SalesOrderStatus } from "@/db/schema";
 import type { BadgeTone } from "@/components/ui";
 
 
@@ -34,6 +34,16 @@ export const CUSTOMER_STATUS_TONE: Record<CustomerStatus, BadgeTone> = {
   active: "green",
   on_hold: "amber",
   inactive: "gray",
+};
+
+export const QUOTE_STATUS_TONE: Record<QuoteStatus, BadgeTone> = {
+  draft: "gray",
+  // Amber rather than blue: a sent quote is waiting on somebody else, and the
+  // office needs to see at a glance which ones have gone quiet.
+  sent: "amber",
+  approved: "green",
+  declined: "red",
+  cancelled: "gray",
 };
 
 export const SALES_ORDER_STATUS_TONE: Record<SalesOrderStatus, BadgeTone> = {

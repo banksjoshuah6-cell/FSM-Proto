@@ -78,6 +78,41 @@
       "when": 1794105331006,
       "tag": "0010_drop_buy_side",
       "breakpoints": true
+    },
+    {
+      "idx": 11,
+      "version": "7",
+      "when": 1794108768042,
+      "tag": "0011_composite_org_uniques",
+      "breakpoints": true
+    },
+    {
+      "idx": 12,
+      "version": "7",
+      "when": 1794108777550,
+      "tag": "0012_composite_org_fks",
+      "breakpoints": true
+    },
+    {
+      "idx": 13,
+      "version": "7",
+      "when": 1795376573606,
+      "tag": "0013_quotes",
+      "breakpoints": true
+    },
+    {
+      "idx": 14,
+      "version": "7",
+      "when": 1795376601949,
+      "tag": "0014_quote_org_fks",
+      "breakpoints": true
+    },
+    {
+      "idx": 15,
+      "version": "7",
+      "when": 1795378360392,
+      "tag": "0015_deficiency_parts",
+      "breakpoints": true
     }
   ]
 }

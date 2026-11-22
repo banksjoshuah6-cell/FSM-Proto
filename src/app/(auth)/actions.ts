@@ -54,12 +54,22 @@ function safeNext(value: FormDataEntryValue | null, role: Role): string {
 }
 
 /**
- * New sign-ups create a new customer organization. Set ALLOW_SIGNUP=false in
- * production to close public sign-up; the very first account can always be
- * created so a fresh install isn't locked out.
+ * New sign-ups create a whole new organization, which is why this is closed in
+ * production unless ALLOW_SIGNUP=true says otherwise.
+ *
+ * The default used to be open, closed only by remembering to set
+ * ALLOW_SIGNUP=false. That is the wrong way round for the thing it guards: a
+ * forgotten variable left anybody who found the URL able to create a workspace
+ * inside the deployment, and the failure was invisible — nothing looks wrong on
+ * a login page that offers a sign-up link. Development stays open, because
+ * needing a flag set to use your own machine is friction for nothing.
+ *
+ * The very first account can always be created either way, so a fresh install
+ * is never locked out of itself.
  */
 export async function signupAllowed(): Promise<boolean> {
-  if (process.env.ALLOW_SIGNUP !== "false") return true;
+  const closed = process.env.ALLOW_SIGNUP === "false" || (process.env.NODE_ENV === "production" && process.env.ALLOW_SIGNUP !== "true");
+  if (!closed) return true;
   const db = await getDb();
   const [row] = await db.select({ n: count() }).from(schema.users);
   return row.n === 0;

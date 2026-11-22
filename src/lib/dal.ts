@@ -1,11 +1,16 @@
 import "server-only";
 import { and, eq, gt } from "drizzle-orm";
+import type { PgColumn, PgTable } from "drizzle-orm/pg-core";
 import { redirect } from "next/navigation";
 import { cache } from "react";
 import { getDb, schema, type Db } from "@/db";
 import type { Role } from "@/db/schema";
 import { hashSessionToken, readSessionToken } from "@/lib/auth/session";
 import { can as roleCan, hasSurface, landingFor, type Surface } from "@/lib/domain/roles";
+import { isUuid } from "@/lib/validation";
+
+/** Any table whose rows are identified by an organization plus an id. */
+type OrgScopedTable = PgTable & { id: PgColumn; organizationId: PgColumn };
 
 // Data Access Layer: every page and Server Action gets the signed-in user
 // through these functions, and every query is scoped to ctx.orgId.
@@ -140,6 +145,37 @@ export async function authorize(minimum: Role): Promise<{ ctx: Ctx; db: Db }> {
   const ctx = await requireUser();
   if (!can(ctx, minimum)) throw new PermissionError();
   return { ctx, db: await getDb() };
+}
+
+/**
+ * The posted id, if this organization actually owns that row — otherwise null.
+ *
+ * Every foreign key in the schema is a single column, so the database is happy
+ * to let a row in one organization point at a row in another. A `<select>` only
+ * ever offers rows this organization owns, but the id arrives in a form post and
+ * a form post is whatever the sender decided to type. Validating the shape of a
+ * UUID says nothing about who owns it, which is exactly the mistake this closes:
+ * the id has to be looked up against (organization_id, id) before it is stored.
+ *
+ * Returns null for an absent or malformed id too, so a caller that wants to
+ * reject a foreign id distinguishes the two by checking whether one was sent:
+ *
+ *     const tradeId = await ownedId(db, ctx.orgId, schema.trades, w.tradeId);
+ *     if (w.tradeId && !tradeId) return { error: "That trade doesn't exist.", values };
+ */
+export async function ownedId(
+  db: Db,
+  orgId: string,
+  table: OrgScopedTable,
+  id: string | null | undefined,
+): Promise<string | null> {
+  if (!id || !isUuid(id)) return null;
+  const [row] = await db
+    .select({ id: table.id })
+    .from(table)
+    .where(and(eq(table.organizationId, orgId), eq(table.id, id)))
+    .limit(1);
+  return row ? id : null;
 }
 
 export async function logAudit(

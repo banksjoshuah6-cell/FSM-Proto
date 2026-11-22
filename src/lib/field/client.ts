@@ -12,12 +12,38 @@ import type { MutationResult, MutationType } from "@/lib/domain/field-mutations"
 
 const DEVICE_KEY = "aventra.deviceId";
 
+/**
+ * A fresh UUID for something the technician is about to record.
+ *
+ * Not `crypto.randomUUID()` directly: that method is gated on a secure
+ * context, so it exists over https and on localhost and nowhere else. A
+ * technician's phone opening this app over plain http on a LAN address — which
+ * is how anyone tries the field app before there is a certificate — gets a
+ * `crypto` object with no `randomUUID` on it. Calling it threw while the job
+ * screen was rendering, so the whole screen became "Something went wrong" with
+ * nothing in the server log to explain it, because the failure was in the
+ * browser.
+ *
+ * `crypto.getRandomValues` carries no such restriction, so fall back to
+ * building a version 4 UUID from it. The office validates every one of these
+ * as a UUID, so the version and variant bits have to be right rather than this
+ * being any old random string.
+ */
+export function newId(): string {
+  if (typeof crypto !== "undefined" && typeof crypto.randomUUID === "function") return crypto.randomUUID();
+  const bytes = crypto.getRandomValues(new Uint8Array(16));
+  bytes[6] = (bytes[6] & 0x0f) | 0x40;
+  bytes[8] = (bytes[8] & 0x3f) | 0x80;
+  const hex = Array.from(bytes, (n) => n.toString(16).padStart(2, "0")).join("");
+  return `${hex.slice(0, 8)}-${hex.slice(8, 12)}-${hex.slice(12, 16)}-${hex.slice(16, 20)}-${hex.slice(20)}`;
+}
+
 /** A stable id for this installation, so the office can tell devices apart. */
 export function deviceId(): string {
   if (typeof window === "undefined") return "server";
   let id = window.localStorage.getItem(DEVICE_KEY);
   if (!id) {
-    id = crypto.randomUUID();
+    id = newId();
     window.localStorage.setItem(DEVICE_KEY, id);
   }
   return id;
@@ -70,7 +96,7 @@ export async function send(options: SendOptions): Promise<MutationResult> {
         deviceId: deviceId(),
         mutations: [
           {
-            id: options.id ?? crypto.randomUUID(),
+            id: options.id ?? newId(),
             seq: nextSeq(),
             type: options.type,
             visitId: options.visitId,

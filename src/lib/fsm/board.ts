@@ -1,5 +1,5 @@
 import "server-only";
-import { and, asc, eq, gte, isNull, lte, or, sql } from "drizzle-orm";
+import { and, asc, eq, gte, isNull, lte, or, sql, type SQLWrapper } from "drizzle-orm";
 import { schema, type Db } from "@/db";
 import type { VisitHoldReason, VisitStatus, WorkOrderPriority } from "@/db/schema";
 
@@ -93,7 +93,17 @@ const visitSelection = {
   tradeCode: trades.code,
 };
 
-function visitQuery(db: Db) {
+/**
+ * The board's shared join, with the organization predicate built in.
+ *
+ * `orgId` is a required parameter and the extra conditions are arguments rather
+ * than a chained `.where()`, because drizzle's `.where()` replaces the clause
+ * instead of adding to it: a caller that chained its own would have silently
+ * dropped the organization filter. Taking the conditions here means the scope
+ * cannot be left off, and every row this join can return is one this
+ * organization owns.
+ */
+function visitQuery(db: Db, orgId: string, ...conditions: (SQLWrapper | undefined)[]) {
   return db
     .select(visitSelection)
     .from(visits)
@@ -101,7 +111,8 @@ function visitQuery(db: Db) {
     .leftJoin(customers, eq(customers.id, workOrders.customerId))
     .leftJoin(locations, eq(locations.id, workOrders.locationId))
     .leftJoin(assets, eq(assets.id, workOrders.assetId))
-    .leftJoin(trades, eq(trades.id, workOrders.tradeId));
+    .leftJoin(trades, eq(trades.id, workOrders.tradeId))
+    .where(and(eq(visits.organizationId, orgId), ...conditions));
 }
 
 /** Everything the board needs for one date, or one week when `toDate` is given. */
@@ -125,26 +136,20 @@ export async function loadBoard(db: Db, orgId: string, fromDate: string, toDate:
       .innerJoin(trades, eq(trades.id, technicianTrades.tradeId))
       .where(eq(technicianTrades.organizationId, orgId))
       .orderBy(asc(trades.sortOrder)),
-    visitQuery(db)
-      .where(
-        and(
-          eq(visits.organizationId, orgId),
-          gte(visits.scheduledDate, fromDate),
-          lte(visits.scheduledDate, toDate),
-          // A cancelled visit keeps its slot in history but not on the board.
-          sql`${visits.status} <> 'cancelled'`,
-        ),
-      )
-      .orderBy(asc(visits.scheduledDate), asc(visits.startMinute)),
-    visitQuery(db)
-      .where(
-        and(
-          eq(visits.organizationId, orgId),
-          or(isNull(visits.technicianId), isNull(visits.scheduledDate)),
-          sql`${visits.status} not in ('completed', 'cancelled')`,
-        ),
-      )
-      .orderBy(asc(workOrders.openedOn)),
+    visitQuery(
+      db,
+      orgId,
+      gte(visits.scheduledDate, fromDate),
+      lte(visits.scheduledDate, toDate),
+      // A cancelled visit keeps its slot in history but not on the board.
+      sql`${visits.status} <> 'cancelled'`,
+    ).orderBy(asc(visits.scheduledDate), asc(visits.startMinute)),
+    visitQuery(
+      db,
+      orgId,
+      or(isNull(visits.technicianId), isNull(visits.scheduledDate)),
+      sql`${visits.status} not in ('completed', 'cancelled')`,
+    ).orderBy(asc(workOrders.openedOn)),
   ]);
 
   const codesByTechnician = new Map<string, string[]>();
@@ -174,8 +179,6 @@ export async function loadBoard(db: Db, orgId: string, fromDate: string, toDate:
 
 /** One visit, enough to fill the detail drawer. */
 export async function getBoardVisit(db: Db, orgId: string, visitId: string): Promise<BoardVisit | null> {
-  const [row] = await visitQuery(db)
-    .where(and(eq(visits.organizationId, orgId), eq(visits.id, visitId)))
-    .limit(1);
+  const [row] = await visitQuery(db, orgId, eq(visits.id, visitId)).limit(1);
   return row ?? null;
 }

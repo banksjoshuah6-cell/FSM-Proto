@@ -59,12 +59,15 @@ Not yet: the technician app needs a connection. Every write goes straight to the
 | `npm run build` then `npm start` | Builds and runs the production version |
 | `npm run db:generate` | Creates a migration after you change `src/db/schema.ts` |
 | `npm run db:seed` | Creates the sample company. Stop the app first. |
+| `npm run db:preflight` | Lists rows that point at another company's data. Run before upgrading an existing database. |
 
 ## Going live
 
-1. **Get a PostgreSQL database.** Any managed provider works, for example Neon, Supabase, Azure Database for PostgreSQL, or AWS RDS. Set `DATABASE_URL` to its connection string. The app creates its tables on first start.
+1. **Get a PostgreSQL database, version 15 or newer.** Any managed provider works, for example Neon, Supabase, Azure Database for PostgreSQL, or AWS RDS. Set `DATABASE_URL` to its connection string. The app creates its tables on first start.
+
+   15 is a hard floor, not a recommendation. Tenant isolation is enforced by composite foreign keys — `(organization_id, customer_id) REFERENCES customers (organization_id, id)` — so that one company's row can never point at another company's, whatever a query forgets to filter on. Twenty-two of those keys use `ON DELETE SET NULL (column_list)`, which arrived in PostgreSQL 15. On an older server the migration fails outright, which is the right outcome: the alternative would be running without the constraint that keeps two customers' data apart.
 2. **Host the app.** It's a standard Next.js app, so it runs on Vercel, Azure App Service, Render, Railway, or any server with Node.js. Run `npm run build`, then `npm start`.
-3. **Set `ALLOW_SIGNUP=false`.** After your own account exists, strangers can't create workspaces. Admins add people in **Settings → Team**.
+3. **Leave `ALLOW_SIGNUP` unset.** Public sign-up is closed in production by default, so strangers can't create workspaces; your own first account can still self-register. Admins add everyone else in **Settings → Team**. Set it to `true` only if you actually want open sign-up.
 4. **Use HTTPS.** Session cookies are secure-only in production.
 
 All settings are listed in `.env.example`.

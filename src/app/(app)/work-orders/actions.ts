@@ -8,7 +8,7 @@ import { z } from "zod";
 import { schema, type Db } from "@/db";
 import type { CommentVisibility } from "@/db/schema";
 import { invalid, type ActionState } from "@/lib/action-state";
-import { authorize, can, logAudit, type Ctx } from "@/lib/dal";
+import { authorize, can, logAudit, ownedId, type Ctx } from "@/lib/dal";
 import { todayIso } from "@/lib/domain/dates";
 import { COMMENT_VISIBILITY_LABEL } from "@/lib/domain/timeline";
 import { canTransition } from "@/lib/domain/visits";
@@ -36,14 +36,26 @@ const WorkOrderSchema = z.object({
     .transform((v) => (v ? new Date(v) : null)),
 });
 
-/** Checks that the site and asset really belong to this organization, and agree. */
+/**
+ * Checks that every id on the form really belongs to this organization, and
+ * that they agree with each other.
+ *
+ * The customer needs checking in its own right and not only through the site:
+ * a work order with no site and no asset — in-house work, or a job logged
+ * before anyone knows the address — has nothing to overwrite the posted
+ * customer with, so an id from another organization would be stored as it
+ * arrived and the job would bill a stranger.
+ */
 async function resolveContext(
   db: Db,
   orgId: string,
-  input: { customerId: string | null; locationId: string | null; assetId: string | null },
-): Promise<{ customerId: string | null; locationId: string | null; assetId: string | null } | string> {
+  input: { customerId: string | null; locationId: string | null; assetId: string | null; tradeId: string | null },
+): Promise<{ customerId: string | null; locationId: string | null; assetId: string | null; tradeId: string | null } | string> {
   const { assetId } = input;
   let { customerId, locationId } = input;
+
+  const tradeId = await ownedId(db, orgId, schema.trades, input.tradeId);
+  if (input.tradeId && !tradeId) return "That trade doesn't exist.";
 
   if (locationId) {
     const [site] = await db
@@ -80,7 +92,14 @@ async function resolveContext(
     }
   }
 
-  return { customerId, locationId, assetId };
+  // Only reached when neither a site nor an asset settled the customer; where
+  // one did, customerId is already that site's and is ours by construction.
+  if (customerId === input.customerId && customerId !== null) {
+    const owned = await ownedId(db, orgId, schema.customers, customerId);
+    if (!owned) return "That customer doesn't exist.";
+  }
+
+  return { customerId, locationId, assetId, tradeId };
 }
 
 export async function createWorkOrder(_prev: ActionState, formData: FormData): Promise<ActionState> {
@@ -109,7 +128,6 @@ export async function createWorkOrder(_prev: ActionState, formData: FormData): P
         organizationId: ctx.orgId,
         number: formatWorkOrderNumber(org.seq),
         ...resolved,
-        tradeId: w.tradeId,
         title: w.title,
         reportedProblem: w.reportedProblem,
         priority: w.priority,
@@ -158,7 +176,6 @@ export async function updateWorkOrder(workOrderId: string, _prev: ActionState, f
     .update(schema.workOrders)
     .set({
       ...resolved,
-      tradeId: w.tradeId,
       title: w.title,
       reportedProblem: w.reportedProblem,
       priority: w.priority,
@@ -209,7 +226,7 @@ export async function addVisit(workOrderId: string, _prev: ActionState, formData
     await tx
       .select({ id: schema.workOrders.id })
       .from(schema.workOrders)
-      .where(eq(schema.workOrders.id, workOrderId))
+      .where(and(eq(schema.workOrders.organizationId, ctx.orgId), eq(schema.workOrders.id, workOrderId)))
       .for("update");
     const [{ next }] = await tx
       .select({ next: sql<number>`coalesce(max(${schema.visits.seq}), 0) + 1` })

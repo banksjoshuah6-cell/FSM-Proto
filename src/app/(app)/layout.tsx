@@ -10,6 +10,10 @@ function navFor(ctx: Ctx): NavItem[] {
     { href: "/dispatch", label: "Dispatch", icon: "calendar" },
     { href: "/work-orders", label: "Work Orders", icon: "clipboard" },
     { href: "/deficiencies", label: "Deficiencies", icon: "alert" },
+    // Quotes sit between the write-up and the money: a deficiency becomes a
+    // quote, an approved quote becomes work, and finished work becomes a sales
+    // order. The nav reads in that order.
+    { href: "/quotes", label: "Quotes", icon: "file" },
     { href: "/sales-orders", label: "Sales Orders", icon: "dollar" },
     { href: "/customers", label: "Customers", icon: "building" },
     { href: "/assets", label: "Assets", icon: "boxes" },

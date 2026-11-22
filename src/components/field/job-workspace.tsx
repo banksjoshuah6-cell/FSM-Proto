@@ -5,8 +5,14 @@ import { useEffect, useState, useTransition } from "react";
 import { Icon } from "@/components/icons";
 import { cx } from "@/components/ui";
 import type { VisitStatus } from "@/db/schema";
-import { send, SyncError, minutesBetween, now } from "@/lib/field/client";
-import { centsToInput } from "@/lib/domain/money";
+import { newId, send, SyncError, minutesBetween, now } from "@/lib/field/client";
+import { centsToInput, formatMoney } from "@/lib/domain/money";
+import {
+  describePart,
+  hoursInputToMinutes,
+  minutesToHoursInput,
+  type ProposedPart,
+} from "@/lib/domain/deficiency-parts";
 import { DEFICIENCY_SEVERITY_LABEL, DEFICIENCY_STATUS_LABEL } from "@/lib/domain/pricing";
 import { formatDuration } from "@/lib/domain/schedule";
 import { nextTechnicianActions } from "@/lib/domain/visits";
@@ -34,6 +40,8 @@ export interface WorkData {
     status: string;
     estimateCents: number | null;
     partsNeeded: string;
+    proposedParts: ProposedPart[];
+    estimatedLaborMinutes: number | null;
   }[];
 }
 
@@ -124,8 +132,8 @@ type Act = (label: string, run: () => Promise<{ warning?: string } | void>) => P
  * write whose first response was lost, instead of recording it twice.
  */
 function useIntentId(): [string, () => void] {
-  const [id, setId] = useState(() => crypto.randomUUID());
-  return [id, () => setId(crypto.randomUUID())];
+  const [id, setId] = useState(() => newId());
+  return [id, () => setId(newId())];
 }
 
 function Section({ title, children, aside }: { title: string; children: React.ReactNode; aside?: React.ReactNode }) {
@@ -190,7 +198,7 @@ function TimeClock({
       // recorded end time exact rather than "whenever the next one started".
       if (open) await send({ type: "time.stop", visitId, payload: stopPayload(open) });
       if (!open || open.kind !== kind) {
-        return send({ type: "time.start", visitId, payload: { clientId: crypto.randomUUID(), kind, startedAt: now() } });
+        return send({ type: "time.start", visitId, payload: { clientId: newId(), kind, startedAt: now() } });
       }
     });
   }
@@ -452,6 +460,23 @@ type Deficiency = WorkData["deficiencies"][number];
  * "1.2.3" or "about $2,400" both give a number rather than NaN, which would
  * have been sent as null and quietly thrown the estimate away.
  */
+/**
+ * The parts list, which the form carries as JSON in one hidden field.
+ *
+ * A repeatable list does not fit FormData's flat key/value shape without
+ * inventing indexed names and parsing them back out, and the list is already
+ * React state because rows are added and removed as the technician types.
+ * Serialising it once at the boundary keeps both sides simple.
+ */
+function parseProposedParts(value: FormDataEntryValue | null): ProposedPart[] {
+  try {
+    const parsed = JSON.parse(String(value ?? "[]")) as unknown;
+    return Array.isArray(parsed) ? (parsed as ProposedPart[]) : [];
+  } catch {
+    return [];
+  }
+}
+
 function parseEstimate(value: FormDataEntryValue | null): number | null {
   const figure = String(value ?? "")
     .replace(/,/g, "")
@@ -490,6 +515,8 @@ function Deficiencies({
           severity: String(form.get("severity") ?? "worn"),
           estimateCents: parseEstimate(form.get("estimate")),
           partsNeeded: String(form.get("partsNeeded") ?? ""),
+          proposedParts: parseProposedParts(form.get("proposedParts")),
+          estimatedLaborMinutes: hoursInputToMinutes(String(form.get("laborHours") ?? "")),
         },
       }),
     );
@@ -514,6 +541,8 @@ function Deficiencies({
           severity: String(form.get("severity") ?? "worn"),
           estimateCents: parseEstimate(form.get("estimate")),
           partsNeeded: String(form.get("partsNeeded") ?? ""),
+          proposedParts: parseProposedParts(form.get("proposedParts")),
+          estimatedLaborMinutes: hoursInputToMinutes(String(form.get("laborHours") ?? "")),
         },
       }),
     );
@@ -557,6 +586,22 @@ function Deficiencies({
                       </p>
                       {d.detail && <p className="mt-0.5 whitespace-pre-wrap text-xs text-ink-soft">{d.detail}</p>}
                       {d.partsNeeded && <p className="text-xs text-ink-soft">Parts: {d.partsNeeded}</p>}
+                      {d.proposedParts.length > 0 && (
+                        <ul className="mt-1 space-y-0.5">
+                          {d.proposedParts.map((part, index) => (
+                            <li key={index} className="text-xs text-ink-soft">
+                              {part.quantity > 1 && `${part.quantity} x `}
+                              {describePart(part)}
+                              {part.unitCostCents > 0 && ` — ${formatMoney(part.unitCostCents, { exact: true })}`}
+                            </li>
+                          ))}
+                        </ul>
+                      )}
+                      {d.estimatedLaborMinutes !== null && d.estimatedLaborMinutes > 0 && (
+                        <p className="text-xs text-ink-soft">
+                          About {minutesToHoursInput(d.estimatedLaborMinutes)} h of labour
+                        </p>
+                      )}
                     </div>
                     {mine ? (
                       <button
@@ -597,6 +642,111 @@ function Deficiencies({
 }
 
 /** One form for writing a deficiency up and for correcting it afterwards. */
+interface PartRow {
+  partNumber: string;
+  description: string;
+  quantity: string;
+  cost: string;
+}
+
+const EMPTY_ROW: PartRow = { partNumber: "", description: "", quantity: "1", cost: "" };
+
+/**
+ * The parts a technician looked up, one row each.
+ *
+ * Every row becomes its own line on the quote, which is the whole reason this
+ * is a list and not a sentence: a customer can agree to "float switch,
+ * $94.50" and query the hours, where a single "$900 of work" leaves them
+ * nothing to engage with except the total.
+ *
+ * Rows live in React state and go out as JSON in one hidden field. Blank rows
+ * are dropped on the way, so tapping Add and changing your mind costs nothing.
+ */
+function PartsEditor({ initial }: { initial: ProposedPart[] }) {
+  const [rows, setRows] = useState<PartRow[]>(
+    initial.length
+      ? initial.map((part) => ({
+          partNumber: part.partNumber,
+          description: part.description,
+          quantity: String(part.quantity),
+          cost: centsToInput(part.unitCostCents),
+        }))
+      : [],
+  );
+
+  const update = (index: number, patch: Partial<PartRow>) =>
+    setRows((current) => current.map((row, i) => (i === index ? { ...row, ...patch } : row)));
+
+  const payload: ProposedPart[] = rows
+    .filter((row) => row.description.trim())
+    .map((row) => ({
+      partNumber: row.partNumber.trim(),
+      description: row.description.trim(),
+      quantity: Number(row.quantity) > 0 ? Number(row.quantity) : 1,
+      unitCostCents: parseEstimate(row.cost) ?? 0,
+    }));
+
+  return (
+    <div className="space-y-2">
+      <input type="hidden" name="proposedParts" value={JSON.stringify(payload)} />
+      <p className="text-[11px] font-semibold uppercase tracking-wide text-ink-soft">Parts you will need</p>
+
+      {rows.map((row, index) => (
+        <div key={index} className="rounded-md border border-line p-2">
+          <input
+            value={row.description}
+            onChange={(event) => update(index, { description: event.target.value })}
+            className="input"
+            placeholder="What it is, e.g. Float switch"
+            aria-label={`Part ${index + 1} description`}
+          />
+          <input
+            value={row.partNumber}
+            onChange={(event) => update(index, { partNumber: event.target.value })}
+            className="input mt-2"
+            placeholder="Part number"
+            aria-label={`Part ${index + 1} number`}
+          />
+          <div className="mt-2 flex gap-2">
+            <input
+              value={row.quantity}
+              onChange={(event) => update(index, { quantity: event.target.value })}
+              inputMode="decimal"
+              className="input w-20"
+              placeholder="Qty"
+              aria-label={`Part ${index + 1} quantity`}
+            />
+            <input
+              value={row.cost}
+              onChange={(event) => update(index, { cost: event.target.value })}
+              inputMode="decimal"
+              className="input flex-1"
+              placeholder="Cost each, $"
+              aria-label={`Part ${index + 1} cost`}
+            />
+            <button
+              type="button"
+              onClick={() => setRows((current) => current.filter((_, i) => i !== index))}
+              className="btn btn-secondary min-h-[44px]"
+              aria-label={`Remove part ${index + 1}`}
+            >
+              Remove
+            </button>
+          </div>
+        </div>
+      ))}
+
+      <button
+        type="button"
+        onClick={() => setRows((current) => [...current, { ...EMPTY_ROW }])}
+        className="btn btn-secondary min-h-[44px] w-full"
+      >
+        {rows.length ? "Add another part" : "Add a part"}
+      </button>
+    </div>
+  );
+}
+
 function DeficiencyForm({
   deficiency,
   busy,
@@ -638,19 +788,26 @@ function DeficiencyForm({
         placeholder="What you saw, and what it will take to fix"
         aria-label="Detail"
       />
-      <input
-        name="partsNeeded"
-        defaultValue={deficiency?.partsNeeded ?? ""}
-        className="input"
-        placeholder="Parts needed (optional)"
-        aria-label="Parts needed"
-      />
+      <PartsEditor initial={deficiency?.proposedParts ?? []} />
+
+      <label className="label">
+        Hours you think it will take
+        <input
+          name="laborHours"
+          inputMode="decimal"
+          defaultValue={minutesToHoursInput(deficiency?.estimatedLaborMinutes)}
+          className="input mt-1"
+          placeholder="2.5"
+          aria-label="Estimated hours"
+        />
+      </label>
+
       <input
         name="estimate"
         inputMode="decimal"
         defaultValue={deficiency?.estimateCents != null ? centsToInput(deficiency.estimateCents) : ""}
         className="input"
-        placeholder="Rough cost, $ (optional)"
+        placeholder="Rough cost, $ — only if you are not listing parts"
         aria-label="Rough cost"
       />
       <div className="flex gap-2">

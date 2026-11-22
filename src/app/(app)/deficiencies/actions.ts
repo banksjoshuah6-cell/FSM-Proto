@@ -93,7 +93,7 @@ export async function raiseWorkOrder(deficiencyId: string): Promise<void> {
     await tx
       .update(schema.deficiencies)
       .set({ status: "scheduled", resolvedWorkOrderId: workOrder.id })
-      .where(eq(schema.deficiencies.id, deficiencyId));
+      .where(and(eq(schema.deficiencies.organizationId, ctx.orgId), eq(schema.deficiencies.id, deficiencyId)));
 
     return workOrder;
   });

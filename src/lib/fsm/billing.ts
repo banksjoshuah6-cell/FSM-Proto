@@ -257,7 +257,7 @@ export async function refreshSalesOrder(db: Db, orgId: string, workOrderId: stri
             priceBookItemId: draft.priceBookItemId,
             position: position,
           })
-          .where(eq(salesOrderLines.id, match.id));
+          .where(and(eq(salesOrderLines.organizationId, orgId), eq(salesOrderLines.id, match.id)));
       }
     } else {
       await db
@@ -288,7 +288,7 @@ export async function refreshSalesOrder(db: Db, orgId: string, workOrderId: stri
   for (const line of existing) {
     if (line.sourceType === "manual" || line.overridden) continue;
     if (!wanted.has(`${line.sourceType}:${line.sourceId}:${line.kind}`)) {
-      await db.delete(salesOrderLines).where(eq(salesOrderLines.id, line.id));
+      await db.delete(salesOrderLines).where(and(eq(salesOrderLines.organizationId, orgId), eq(salesOrderLines.id, line.id)));
     }
   }
 

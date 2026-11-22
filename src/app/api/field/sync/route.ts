@@ -148,7 +148,7 @@ const APPLIERS: {
       await db
         .update(schema.workOrders)
         .set({ needsReview: true })
-        .where(eq(schema.workOrders.id, visit.workOrderId));
+        .where(and(eq(schema.workOrders.organizationId, caller.ctx.orgId), eq(schema.workOrders.id, visit.workOrderId)));
       return { warning: "This job was cancelled by dispatch. What you recorded was sent to the office." };
     }
 
@@ -169,7 +169,7 @@ const APPLIERS: {
         ...(stamp ? { [stamp]: new Date(payload.at) } : {}),
         lockVersion: sql`${schema.visits.lockVersion} + 1`,
       })
-      .where(eq(schema.visits.id, visit.id));
+      .where(and(eq(schema.visits.organizationId, caller.ctx.orgId), eq(schema.visits.id, visit.id)));
     await refreshWorkOrderStatus(db, caller.ctx.orgId, visit.workOrderId);
     if (to === "completed") await refreshSalesOrder(db, caller.ctx.orgId, visit.workOrderId);
     return { entityId: visit.id, warning: reassignmentWarning(visit, caller.technicianId) };
@@ -184,7 +184,7 @@ const APPLIERS: {
         ...(payload.outcome !== undefined ? { outcome: payload.outcome } : {}),
         lockVersion: sql`${schema.visits.lockVersion} + 1`,
       })
-      .where(eq(schema.visits.id, visit.id));
+      .where(and(eq(schema.visits.organizationId, caller.ctx.orgId), eq(schema.visits.id, visit.id)));
     if (payload.outcome !== undefined) await refreshWorkOrderStatus(db, caller.ctx.orgId, visit.workOrderId);
     return { entityId: visit.id };
   },
@@ -254,6 +254,11 @@ const APPLIERS: {
           eq(schema.visitParts.organizationId, caller.ctx.orgId),
           eq(schema.visitParts.visitId, visit.id),
           eq(schema.visitParts.clientId, payload.clientId),
+          // Their own line only. Two technicians share a visit on a big job,
+          // and a delete reaches straight into what gets invoiced — taking a
+          // colleague's part off the bill is not a correction, and the office
+          // would have no idea it happened.
+          eq(schema.visitParts.createdByUserId, caller.ctx.userId),
         ),
       );
     await refreshSalesOrder(db, caller.ctx.orgId, visit.workOrderId);
@@ -300,7 +305,7 @@ const APPLIERS: {
     const [workOrder] = await db
       .select({ assetId: schema.workOrders.assetId, locationId: schema.workOrders.locationId, customerId: schema.workOrders.customerId })
       .from(schema.workOrders)
-      .where(eq(schema.workOrders.id, visit.workOrderId))
+      .where(and(eq(schema.workOrders.organizationId, caller.ctx.orgId), eq(schema.workOrders.id, visit.workOrderId)))
       .limit(1);
     const [row] = await db
       .insert(schema.deficiencies)
@@ -316,6 +321,8 @@ const APPLIERS: {
         severity: payload.severity,
         estimateCents: payload.estimateCents ?? null,
         partsNeeded: payload.partsNeeded ?? "",
+        proposedParts: payload.proposedParts ?? [],
+        estimatedLaborMinutes: payload.estimatedLaborMinutes ?? null,
         reportedByUserId: caller.ctx.userId,
         clientId: payload.clientId,
       })
@@ -337,12 +344,17 @@ const APPLIERS: {
         severity: payload.severity,
         estimateCents: payload.estimateCents ?? null,
         partsNeeded: payload.partsNeeded ?? "",
+        proposedParts: payload.proposedParts ?? [],
+        estimatedLaborMinutes: payload.estimatedLaborMinutes ?? null,
       })
       .where(
         and(
           eq(schema.deficiencies.organizationId, caller.ctx.orgId),
           eq(schema.deficiencies.visitId, visit.id),
           eq(schema.deficiencies.clientId, payload.clientId),
+          // What they themselves wrote up, not a colleague's wording on the
+          // same visit.
+          eq(schema.deficiencies.reportedByUserId, caller.ctx.userId),
           // Only while it is still waiting to be triaged. Once the office has
           // quoted it or raised work from it, the wording is part of a
           // decision somebody else made and a late edit would rewrite it.
@@ -352,10 +364,10 @@ const APPLIERS: {
       .returning({ id: schema.deficiencies.id });
     if (row) return { entityId: row.id };
 
-    // Nothing changed: either it is not here, or the office has moved it on.
-    // Those need different things from the technician, so say which.
+    // Nothing changed. Three different reasons, needing three different things
+    // from the technician, so find out which before answering.
     const [existing] = await db
-      .select({ id: schema.deficiencies.id })
+      .select({ status: schema.deficiencies.status, reportedByUserId: schema.deficiencies.reportedByUserId })
       .from(schema.deficiencies)
       .where(
         and(
@@ -365,11 +377,13 @@ const APPLIERS: {
         ),
       )
       .limit(1);
+    if (!existing) throw new Rejected("NOT_FOUND", "That write-up isn't here any more.");
+    if (existing.reportedByUserId !== caller.ctx.userId) {
+      throw new Rejected("FORBIDDEN", "Someone else wrote that one up, so it can't be changed here.");
+    }
     throw new Rejected(
-      existing ? "FORBIDDEN" : "NOT_FOUND",
-      existing
-        ? "The office has already picked this one up, so it can't be changed. Message them instead."
-        : "That write-up isn't here any more.",
+      "FORBIDDEN",
+      "The office has already picked this one up, so it can't be changed. Message them instead.",
     );
   },
 };
@@ -468,7 +482,11 @@ export async function POST(request: Request) {
     })
     .onConflictDoUpdate({
       target: [schema.devices.organizationId, schema.devices.deviceId],
-      set: { lastSeenAt: new Date(), userId: caller.ctx.userId },
+      // Only when it was last heard from. Not the user: a deviceId is a phone,
+      // generated once and kept, so re-stamping it on every batch lets whoever
+      // posted last take ownership of the device record — and on a shared van
+      // tablet that quietly rewrites who was carrying it.
+      set: { lastSeenAt: new Date() },
     });
 
   // Applied in the order the device recorded them, one transaction each: a

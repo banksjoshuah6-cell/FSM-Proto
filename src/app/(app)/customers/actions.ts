@@ -6,7 +6,7 @@ import { redirect } from "next/navigation";
 import { z } from "zod";
 import { schema } from "@/db";
 import { invalid, type ActionState } from "@/lib/action-state";
-import { authorize, logAudit } from "@/lib/dal";
+import { authorize, logAudit, ownedId } from "@/lib/dal";
 import { fields, isUuid, optionalMoney, text } from "@/lib/validation";
 
 const CustomerSchema = z.object({
@@ -146,6 +146,12 @@ export async function assignSiteToCustomer(customerId: string, formData: FormDat
   const { ctx, db } = await authorize("admin");
   const locationId = String(formData.get("locationId") ?? "");
   if (!isUuid(customerId) || !isUuid(locationId)) return;
+
+  // The site is scoped by the where clause below, but the customer is only
+  // written — nothing in the statement checks who owns it, and a single-column
+  // foreign key will happily accept another organization's customer. Looked up
+  // first so the site cannot be handed to a stranger.
+  if (!(await ownedId(db, ctx.orgId, schema.customers, customerId))) return;
 
   const [moved] = await db
     .update(schema.locations)

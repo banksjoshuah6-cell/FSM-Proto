@@ -109,7 +109,14 @@ export async function addTeamMember(_prev: ActionState, formData: FormData): Pro
     await db.insert(schema.memberships).values({ organizationId: ctx.orgId, userId: existingUser.id, role: m.role });
     await logAudit(db, ctx, `Added ${existingUser.name} as ${ROLE_LABELS[m.role]}`);
     revalidatePath("/settings");
-    return { ok: `${existingUser.name} already had an Brazely account and can now sign in to ${ctx.orgName} with their existing password.` };
+    // Deliberately not their name. Accounts are global, so typing an address
+    // that belongs to someone at another contractor used to echo back the real
+    // name on it — an email-address-to-name lookup over every user in the
+    // product, available to any admin. The audit entry still records it,
+    // because by this point they are genuinely on this team.
+    return {
+      ok: `${m.email} already has a Brazely account and can now sign in to ${ctx.orgName} with their existing password.`,
+    };
   }
 
   const password = m.password || randomBytes(9).toString("base64url");
@@ -145,7 +152,10 @@ export async function changeRole(membershipId: string, _prev: ActionState, formD
   if (!mayAssign(ctx, member.m.role, to)) return { error: "Only an owner can change owner access." };
   if (member.m.role === "owner" && (await ownerCount(db, ctx.orgId)) <= 1) return { error: "There has to be at least one owner." };
 
-  await db.update(schema.memberships).set({ role: to }).where(eq(schema.memberships.id, membershipId));
+  await db
+    .update(schema.memberships)
+    .set({ role: to })
+    .where(and(eq(schema.memberships.organizationId, ctx.orgId), eq(schema.memberships.id, membershipId)));
   await logAudit(db, ctx, `Changed ${member.name} from ${ROLE_LABELS[member.m.role]} to ${ROLE_LABELS[to]}`);
   revalidatePath("/", "layout");
   return { ok: "Role updated." };
@@ -165,7 +175,9 @@ export async function removeMember(membershipId: string): Promise<void> {
   if (member.m.role === "owner" && (await ownerCount(db, ctx.orgId)) <= 1) return;
 
   await db.transaction(async (tx) => {
-    await tx.delete(schema.memberships).where(eq(schema.memberships.id, membershipId));
+    await tx
+      .delete(schema.memberships)
+      .where(and(eq(schema.memberships.organizationId, ctx.orgId), eq(schema.memberships.id, membershipId)));
     // Sign them out of this organization everywhere.
     await tx.delete(schema.sessions).where(and(eq(schema.sessions.userId, member.m.userId), eq(schema.sessions.organizationId, ctx.orgId)));
   });

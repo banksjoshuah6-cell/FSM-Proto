@@ -3,13 +3,23 @@
 import { and, eq, inArray } from "drizzle-orm";
 import { revalidatePath } from "next/cache";
 import { z } from "zod";
-import { schema } from "@/db";
+import { schema, type Db } from "@/db";
 import { invalid, type ActionState } from "@/lib/action-state";
-import { authorize, logAudit } from "@/lib/dal";
+import { authorize, logAudit, ownedId } from "@/lib/dal";
 import { timeInputToMinutes } from "@/lib/domain/schedule";
 import { fields, isUuid, text } from "@/lib/validation";
 
 const PATH = "/settings/technicians";
+
+/** The user id, if that account is a member of this organization — else null. */
+async function memberOfOrg(db: Db, orgId: string, userId: string): Promise<string | null> {
+  const [row] = await db
+    .select({ id: schema.memberships.id })
+    .from(schema.memberships)
+    .where(and(eq(schema.memberships.organizationId, orgId), eq(schema.memberships.userId, userId)))
+    .limit(1);
+  return row ? userId : null;
+}
 
 const timeField = (label: string) =>
   z
@@ -50,13 +60,25 @@ export async function saveTechnician(technicianId: string | null, _prev: ActionS
   if (!parsed.success) return invalid(parsed.error, values);
   const t = parsed.data;
 
+  // Both of these are ids off a <select> that only ever lists this
+  // organization's rows, and both were stored on the strength of being
+  // well-formed UUIDs. Shape is not ownership: a linked account from another
+  // organization puts a stranger's real name and email on the roster page, and
+  // a home base elsewhere routes the board off someone else's address.
+  // Accounts are global — one person can work for two contractors — so the
+  // question is not who owns the user row but whether they are a member here.
+  const userId = t.userId ? await memberOfOrg(db, ctx.orgId, t.userId) : null;
+  if (t.userId && !userId) return { error: "That account doesn't exist.", values };
+  const homeBaseLocationId = await ownedId(db, ctx.orgId, schema.locations, t.homeBaseLocationId);
+  if (t.homeBaseLocationId && !homeBaseLocationId) return { error: "That site doesn't exist.", values };
+
   // One user cannot hold two technician profiles in the same organization: the
   // field app looks its technician up by user, and two rows would be ambiguous.
-  if (t.userId) {
+  if (userId) {
     const [clash] = await db
       .select({ id: schema.technicians.id, displayName: schema.technicians.displayName })
       .from(schema.technicians)
-      .where(and(eq(schema.technicians.organizationId, ctx.orgId), eq(schema.technicians.userId, t.userId)))
+      .where(and(eq(schema.technicians.organizationId, ctx.orgId), eq(schema.technicians.userId, userId)))
       .limit(1);
     if (clash && clash.id !== technicianId) {
       return { error: `That account is already linked to ${clash.displayName}.`, values };
@@ -65,10 +87,10 @@ export async function saveTechnician(technicianId: string | null, _prev: ActionS
 
   const row = {
     displayName: t.displayName,
-    userId: t.userId,
+    userId,
     phone: t.phone,
     employeeRef: t.employeeRef || null,
-    homeBaseLocationId: t.homeBaseLocationId,
+    homeBaseLocationId,
     shiftStartMinute: t.shiftStart,
     shiftEndMinute: t.shiftEnd,
     capacityMinutesPerDay: t.capacityHours,
@@ -101,7 +123,9 @@ export async function saveTechnician(technicianId: string | null, _prev: ActionS
           .from(schema.trades)
           .where(and(eq(schema.trades.organizationId, ctx.orgId), inArray(schema.trades.id, tradeIds)))
       : [];
-    await tx.delete(schema.technicianTrades).where(eq(schema.technicianTrades.technicianId, id));
+    await tx
+      .delete(schema.technicianTrades)
+      .where(and(eq(schema.technicianTrades.organizationId, ctx.orgId), eq(schema.technicianTrades.technicianId, id)));
     if (owned.length) {
       await tx.insert(schema.technicianTrades).values(
         owned.map((o) => ({

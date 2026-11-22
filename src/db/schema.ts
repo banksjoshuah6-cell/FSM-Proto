@@ -1,4 +1,5 @@
 import { sql } from "drizzle-orm";
+import type { ProposedPart } from "../lib/domain/deficiency-parts";
 import {
   boolean,
   date,
@@ -18,6 +19,27 @@ import {
 // All money is stored as integer cents. All calendar dates are stored as
 // YYYY-MM-DD strings. Every business table carries organization_id so each
 // customer company only ever sees its own data.
+//
+// Tenancy is enforced in the database, not only in the queries. Every
+// `.references()` below that points at another organization-scoped table is
+// marked "composite FK", which means the live constraint is
+// (organization_id, <column>) REFERENCES parent (organization_id, id) rather
+// than the single-column key this declaration describes. A row in one
+// organization pointing at a row in another is refused by Postgres, whatever a
+// query forgets to filter on.
+//
+// Those constraints are hand-written in drizzle/0012_composite_org_fks.sql and
+// drizzle/0014_quote_org_fks.sql,
+// because drizzle-orm cannot express them: `UpdateDeleteAction` has no column
+// list, and most of them need ON DELETE SET NULL (<column>) so that the delete
+// nulls the pointer and not organization_id, which is NOT NULL. The
+// `*_org_id_uq` constraints are the unique targets those keys reference.
+//
+// So drizzle-kit's snapshot believes these keys are single-column. That is
+// harmless — it keeps generating no diff for them, which is what we want — but
+// it means changing one of these references needs the SQL changed by hand too.
+// References to `users` are ordinary single-column keys: accounts are global,
+// since one person can work for two contractors.
 
 const createdAt = () => timestamp("created_at", { withTimezone: true }).defaultNow().notNull();
 const day = (name: string) => date(name, { mode: "string" });
@@ -73,6 +95,12 @@ export const deficiencyStatus = pgEnum("deficiency_status", [
   "resolved",
   "dismissed",
 ]);
+/**
+ * A quote's life. "sent" means it left this office; approval and refusal happen
+ * in the customer's email, not in this app, and are recorded here afterwards by
+ * whoever read the reply.
+ */
+export const quoteStatus = pgEnum("quote_status", ["draft", "sent", "approved", "declined", "cancelled"]);
 export const salesOrderStatus = pgEnum("sales_order_status", ["draft", "ready", "invoiced", "cancelled"]);
 export const salesOrderLineSource = pgEnum("sales_order_line_source", ["part", "time", "manual"]);
 export const noteVisibility = pgEnum("note_visibility", ["internal", "customer"]);
@@ -92,6 +120,7 @@ export const organizations = pgTable("organizations", {
   // allocated atomically without a separate counter table.
   workOrderSeq: integer("work_order_seq").notNull().default(0),
   salesOrderSeq: integer("sales_order_seq").notNull().default(0),
+  quoteSeq: integer("quote_seq").notNull().default(0),
   createdAt: createdAt(),
 });
 
@@ -152,6 +181,13 @@ export const customers = pgTable(
     createdAt: createdAt(),
   },
   (t) => [
+    // Every foreign key into this table is composite — (organization_id, id)
+    // rather than id alone — so the database itself refuses a row in one
+    // organization that points at a row in another. A composite key needs a
+    // unique constraint on exactly those two columns to reference, and this is
+    // it. Redundant for uniqueness, since id is already the primary key; it
+    // exists to be the target. See drizzle/0012_composite_org_fks.sql.
+    unique("customers_org_id_uq").on(t.organizationId, t.id),
     uniqueIndex("customers_org_name_uq").on(t.organizationId, t.name),
     uniqueIndex("customers_org_account_ref_uq").on(t.organizationId, t.accountRef),
   ],
@@ -163,6 +199,7 @@ export const locations = pgTable(
     id: uuid("id").primaryKey().defaultRandom(),
     organizationId: uuid("organization_id").notNull().references(() => organizations.id, { onDelete: "cascade" }),
     // NULL = a site this organization owns itself.
+    // Composite FK: (organization_id, customer_id) -> customers, ON DELETE SET NULL (customer_id).
     customerId: uuid("customer_id").references(() => customers.id, { onDelete: "set null" }),
     name: text("name").notNull(),
     address: text("address").notNull().default(""),
@@ -181,7 +218,11 @@ export const locations = pgTable(
   // Site names are only unique within one customer: two customers may each have a
   // "Main Street". NULLS NOT DISTINCT keeps in-house sites (customer_id IS NULL)
   // unique by name exactly as the old (organization_id, name) index did.
-  (t) => [unique("locations_org_customer_name_uq").on(t.organizationId, t.customerId, t.name).nullsNotDistinct()],
+  (t) => [
+    // Target for the composite (organization_id, id) foreign keys. See customers.
+    unique("locations_org_id_uq").on(t.organizationId, t.id),
+    unique("locations_org_customer_name_uq").on(t.organizationId, t.customerId, t.name).nullsNotDistinct(),
+  ],
 );
 
 export const assets = pgTable(
@@ -189,6 +230,7 @@ export const assets = pgTable(
   {
     id: uuid("id").primaryKey().defaultRandom(),
     organizationId: uuid("organization_id").notNull().references(() => organizations.id, { onDelete: "cascade" }),
+    // Composite FK: (organization_id, location_id) -> locations, ON DELETE SET NULL (location_id).
     locationId: uuid("location_id").references(() => locations.id, { onDelete: "set null" }),
     name: text("name").notNull(),
     category: text("category").notNull(),
@@ -208,6 +250,8 @@ export const assets = pgTable(
     createdAt: createdAt(),
   },
   (t) => [
+    // Target for the composite (organization_id, id) foreign keys. See customers.
+    unique("assets_org_id_uq").on(t.organizationId, t.id),
     index("assets_org_idx").on(t.organizationId),
     uniqueIndex("assets_org_external_ref_uq").on(t.organizationId, t.externalRef),
   ],
@@ -218,6 +262,7 @@ export const warrantyTerms = pgTable(
   {
     id: uuid("id").primaryKey().defaultRandom(),
     organizationId: uuid("organization_id").notNull().references(() => organizations.id, { onDelete: "cascade" }),
+    // Composite FK: (organization_id, asset_id) -> assets, ON DELETE CASCADE.
     assetId: uuid("asset_id").notNull().references(() => assets.id, { onDelete: "cascade" }),
     component: text("component").notNull(),
     // True for full parts & labor coverage; otherwise only work matching a keyword is covered.
@@ -246,7 +291,11 @@ export const priceBookItems = pgTable(
     notes: text("notes").notNull().default(""),
     createdAt: createdAt(),
   },
-  (t) => [index("price_book_org_idx").on(t.organizationId)],
+  (t) => [
+    // Target for the composite (organization_id, id) foreign keys. See customers.
+    unique("price_book_items_org_id_uq").on(t.organizationId, t.id),
+    index("price_book_org_idx").on(t.organizationId),
+  ],
 );
 
 export const auditLog = pgTable(
@@ -291,7 +340,11 @@ export const trades = pgTable(
     sortOrder: integer("sort_order").notNull().default(0),
     createdAt: createdAt(),
   },
-  (t) => [uniqueIndex("trades_org_name_uq").on(t.organizationId, t.name)],
+  (t) => [
+    // Target for the composite (organization_id, id) foreign keys. See customers.
+    unique("trades_org_id_uq").on(t.organizationId, t.id),
+    uniqueIndex("trades_org_name_uq").on(t.organizationId, t.name),
+  ],
 );
 
 export const technicians = pgTable(
@@ -307,6 +360,7 @@ export const technicians = pgTable(
     displayName: text("display_name").notNull(),
     phone: text("phone").notNull().default(""),
     employeeRef: text("employee_ref"),
+    // Composite FK: (organization_id, home_base_location_id) -> locations, ON DELETE SET NULL (home_base_location_id).
     homeBaseLocationId: uuid("home_base_location_id").references(() => locations.id, { onDelete: "set null" }),
     // Minutes from local midnight. 420 = 07:00, 1020 = 17:00.
     shiftStartMinute: integer("shift_start_minute").notNull().default(420),
@@ -319,6 +373,8 @@ export const technicians = pgTable(
     createdAt: createdAt(),
   },
   (t) => [
+    // Target for the composite (organization_id, id) foreign keys. See customers.
+    unique("technicians_org_id_uq").on(t.organizationId, t.id),
     index("technicians_org_idx").on(t.organizationId),
     uniqueIndex("technicians_org_user_uq").on(t.organizationId, t.userId),
   ],
@@ -329,7 +385,9 @@ export const technicianTrades = pgTable(
   {
     id: uuid("id").primaryKey().defaultRandom(),
     organizationId: uuid("organization_id").notNull().references(() => organizations.id, { onDelete: "cascade" }),
+    // Composite FK: (organization_id, technician_id) -> technicians, ON DELETE CASCADE.
     technicianId: uuid("technician_id").notNull().references(() => technicians.id, { onDelete: "cascade" }),
+    // Composite FK: (organization_id, trade_id) -> trades, ON DELETE CASCADE.
     tradeId: uuid("trade_id").notNull().references(() => trades.id, { onDelete: "cascade" }),
     // 1 helper, 2 journeyman, 3 lead.
     level: integer("level").notNull().default(2),
@@ -354,9 +412,13 @@ export const workOrders = pgTable(
     // "WO-1042", allocated from organizations.work_order_seq in the same transaction.
     number: text("number").notNull(),
     // NULL customer = in-house work on equipment the organization owns.
+    // Composite FK: (organization_id, customer_id) -> customers, ON DELETE SET NULL (customer_id).
     customerId: uuid("customer_id").references(() => customers.id, { onDelete: "set null" }),
+    // Composite FK: (organization_id, location_id) -> locations, ON DELETE SET NULL (location_id).
     locationId: uuid("location_id").references(() => locations.id, { onDelete: "set null" }),
+    // Composite FK: (organization_id, asset_id) -> assets, ON DELETE SET NULL (asset_id).
     assetId: uuid("asset_id").references(() => assets.id, { onDelete: "set null" }),
+    // Composite FK: (organization_id, trade_id) -> trades, ON DELETE SET NULL (trade_id).
     tradeId: uuid("trade_id").references(() => trades.id, { onDelete: "set null" }),
     title: text("title").notNull(),
     reportedProblem: text("reported_problem").notNull().default(""),
@@ -379,6 +441,8 @@ export const workOrders = pgTable(
     createdAt: createdAt(),
   },
   (t) => [
+    // Target for the composite (organization_id, id) foreign keys. See customers.
+    unique("work_orders_org_id_uq").on(t.organizationId, t.id),
     uniqueIndex("work_orders_org_number_uq").on(t.organizationId, t.number),
     index("work_orders_org_status_idx").on(t.organizationId, t.status),
     index("work_orders_customer_idx").on(t.customerId),
@@ -391,8 +455,10 @@ export const visits = pgTable(
   {
     id: uuid("id").primaryKey().defaultRandom(),
     organizationId: uuid("organization_id").notNull().references(() => organizations.id, { onDelete: "cascade" }),
+    // Composite FK: (organization_id, work_order_id) -> work_orders, ON DELETE CASCADE.
     workOrderId: uuid("work_order_id").notNull().references(() => workOrders.id, { onDelete: "cascade" }),
     // NULL = sitting in the dispatch backlog.
+    // Composite FK: (organization_id, technician_id) -> technicians, ON DELETE SET NULL (technician_id).
     technicianId: uuid("technician_id").references(() => technicians.id, { onDelete: "set null" }),
     // Visit 1, 2, 3 of this work order.
     seq: integer("seq").notNull().default(1),
@@ -436,6 +502,8 @@ export const visits = pgTable(
     createdAt: createdAt(),
   },
   (t) => [
+    // Target for the composite (organization_id, id) foreign keys. See customers.
+    unique("visits_org_id_uq").on(t.organizationId, t.id),
     // The schedule board's one query.
     index("visits_board_idx").on(t.organizationId, t.scheduledDate, t.technicianId, t.startMinute),
     // The field app's one query.
@@ -465,7 +533,9 @@ export const timeEntries = pgTable(
   {
     id: uuid("id").primaryKey().defaultRandom(),
     organizationId: uuid("organization_id").notNull().references(() => organizations.id, { onDelete: "cascade" }),
+    // Composite FK: (organization_id, visit_id) -> visits, ON DELETE CASCADE.
     visitId: uuid("visit_id").notNull().references(() => visits.id, { onDelete: "cascade" }),
+    // Composite FK: (organization_id, technician_id) -> technicians, ON DELETE CASCADE.
     technicianId: uuid("technician_id").notNull().references(() => technicians.id, { onDelete: "cascade" }),
     kind: timeEntryKind("kind").notNull(),
     startedAt: timestamp("started_at", { withTimezone: true }).notNull(),
@@ -490,7 +560,9 @@ export const visitParts = pgTable(
   {
     id: uuid("id").primaryKey().defaultRandom(),
     organizationId: uuid("organization_id").notNull().references(() => organizations.id, { onDelete: "cascade" }),
+    // Composite FK: (organization_id, visit_id) -> visits, ON DELETE CASCADE.
     visitId: uuid("visit_id").notNull().references(() => visits.id, { onDelete: "cascade" }),
+    // Composite FK: (organization_id, price_book_item_id) -> price_book_items, ON DELETE SET NULL (price_book_item_id).
     priceBookItemId: uuid("price_book_item_id").references(() => priceBookItems.id, { onDelete: "set null" }),
     description: text("description").notNull(),
     kind: lineKind("kind").notNull().default("part"),
@@ -514,6 +586,7 @@ export const visitNotes = pgTable(
   {
     id: uuid("id").primaryKey().defaultRandom(),
     organizationId: uuid("organization_id").notNull().references(() => organizations.id, { onDelete: "cascade" }),
+    // Composite FK: (organization_id, visit_id) -> visits, ON DELETE CASCADE.
     visitId: uuid("visit_id").notNull().references(() => visits.id, { onDelete: "cascade" }),
     body: text("body").notNull(),
     visibility: noteVisibility("visibility").notNull().default("internal"),
@@ -541,8 +614,11 @@ export const attachments = pgTable(
   {
     id: uuid("id").primaryKey().defaultRandom(),
     organizationId: uuid("organization_id").notNull().references(() => organizations.id, { onDelete: "cascade" }),
+    // Composite FK: (organization_id, visit_id) -> visits, ON DELETE CASCADE.
     visitId: uuid("visit_id").references(() => visits.id, { onDelete: "cascade" }),
+    // Composite FK: (organization_id, work_order_id) -> work_orders, ON DELETE CASCADE.
     workOrderId: uuid("work_order_id").references(() => workOrders.id, { onDelete: "cascade" }),
+    // Composite FK: (organization_id, asset_id) -> assets, ON DELETE SET NULL (asset_id).
     assetId: uuid("asset_id").references(() => assets.id, { onDelete: "set null" }),
     kind: attachmentKind("kind").notNull(),
     // before | after | nameplate | free text
@@ -559,6 +635,8 @@ export const attachments = pgTable(
     createdAt: createdAt(),
   },
   (t) => [
+    // Target for the composite (organization_id, id) foreign keys. See customers.
+    unique("attachments_org_id_uq").on(t.organizationId, t.id),
     uniqueIndex("attachments_client_uq").on(t.organizationId, t.clientId),
     index("attachments_visit_idx").on(t.organizationId, t.visitId),
   ],
@@ -574,11 +652,13 @@ export const visitSignoffs = pgTable(
   {
     id: uuid("id").primaryKey().defaultRandom(),
     organizationId: uuid("organization_id").notNull().references(() => organizations.id, { onDelete: "cascade" }),
+    // Composite FK: (organization_id, visit_id) -> visits, ON DELETE CASCADE.
     visitId: uuid("visit_id").notNull().references(() => visits.id, { onDelete: "cascade" }),
     signerName: text("signer_name").notNull(),
     signerTitle: text("signer_title").notNull().default(""),
     signerEmail: text("signer_email").notNull().default(""),
     signedAt: timestamp("signed_at", { withTimezone: true }).notNull(),
+    // Composite FK: (organization_id, attachment_id) -> attachments, ON DELETE SET NULL (attachment_id).
     attachmentId: uuid("attachment_id").references(() => attachments.id, { onDelete: "set null" }),
     // Exactly the wording shown on the screen they signed, kept verbatim.
     agreementText: text("agreement_text").notNull(),
@@ -605,6 +685,7 @@ export const syncMutations = pgTable(
     clientMutationId: uuid("client_mutation_id").notNull(),
     deviceId: text("device_id").notNull(),
     type: text("type").notNull(),
+    // Composite FK: (organization_id, visit_id) -> visits, ON DELETE SET NULL (visit_id).
     visitId: uuid("visit_id").references(() => visits.id, { onDelete: "set null" }),
     // Monotonic per device, so a batch can be applied in the order it happened.
     seq: integer("seq").notNull().default(0),
@@ -656,10 +737,15 @@ export const deficiencies = pgTable(
     organizationId: uuid("organization_id").notNull().references(() => organizations.id, { onDelete: "cascade" }),
     // Where it was found. The visit may be deleted long before the deficiency
     // is dealt with, so the asset and customer are what matter.
+    // Composite FK: (organization_id, visit_id) -> visits, ON DELETE SET NULL (visit_id).
     visitId: uuid("visit_id").references(() => visits.id, { onDelete: "set null" }),
+    // Composite FK: (organization_id, work_order_id) -> work_orders, ON DELETE SET NULL (work_order_id).
     workOrderId: uuid("work_order_id").references(() => workOrders.id, { onDelete: "set null" }),
+    // Composite FK: (organization_id, asset_id) -> assets, ON DELETE SET NULL (asset_id).
     assetId: uuid("asset_id").references(() => assets.id, { onDelete: "set null" }),
+    // Composite FK: (organization_id, location_id) -> locations, ON DELETE SET NULL (location_id).
     locationId: uuid("location_id").references(() => locations.id, { onDelete: "set null" }),
+    // Composite FK: (organization_id, customer_id) -> customers, ON DELETE SET NULL (customer_id).
     customerId: uuid("customer_id").references(() => customers.id, { onDelete: "set null" }),
     title: text("title").notNull(),
     detail: text("detail").notNull().default(""),
@@ -667,8 +753,24 @@ export const deficiencies = pgTable(
     status: deficiencyStatus("status").notNull().default("open"),
     /** The technician's rough idea of the cost, for the office to work from. */
     estimateCents: integer("estimate_cents"),
+    /**
+     * Free text from before parts were structured. Still read when it is
+     * there, so older write-ups keep what was typed on them, but new ones use
+     * proposedParts instead.
+     */
     partsNeeded: text("parts_needed").notNull().default(""),
+    /**
+     * The parts the technician looked up, each with its number and what they
+     * found it for. Every one becomes its own line when the office quotes the
+     * job, so the customer sees what they are paying for rather than a single
+     * lump. JSON because this list only ever travels with its write-up — see
+     * src/lib/domain/deficiency-parts.ts.
+     */
+    proposedParts: jsonb("proposed_parts").$type<ProposedPart[]>().notNull().default([]),
+    /** The technician's guess at the hours, which becomes the quote's labour line. */
+    estimatedLaborMinutes: integer("estimated_labor_minutes"),
     /** Set when the office turns this into work, so the loop can be closed. */
+    // Composite FK: (organization_id, resolved_work_order_id) -> work_orders, ON DELETE SET NULL (resolved_work_order_id).
     resolvedWorkOrderId: uuid("resolved_work_order_id").references(() => workOrders.id, { onDelete: "set null" }),
     reportedByUserId: uuid("reported_by_user_id").references(() => users.id, { onDelete: "set null" }),
     reportedAt: timestamp("reported_at", { withTimezone: true }).defaultNow().notNull(),
@@ -680,7 +782,89 @@ export const deficiencies = pgTable(
     uniqueIndex("deficiencies_client_uq").on(t.organizationId, t.clientId),
     index("deficiencies_org_status_idx").on(t.organizationId, t.status),
     index("deficiencies_asset_idx").on(t.assetId),
+    // Target for the composite (organization_id, id) foreign keys. See customers.
+    unique("deficiencies_org_id_uq").on(t.organizationId, t.id),
   ],
+);
+
+/**
+ * What the office offers to do, and what the customer said about it.
+ *
+ * Separate from sales_orders on purpose, even though both are a priced list of
+ * lines. A sales order is assembled from work that has already happened — the
+ * parts actually fitted, the hours actually logged — and exists to be charged.
+ * A quote is the opposite end: a guess at work nobody has done yet, which the
+ * customer may well refuse. Folding them into one table would mean every query
+ * carrying a flag to say which half of the lifecycle it meant, and a status
+ * enum that reads as nonsense in one direction or the other.
+ *
+ * The customer's answer arrives by email, outside this app. `decided_at`,
+ * `decided_by_name` and `decision_note` are where whoever read that reply
+ * writes down what it said, so the approval has a name and a date against it
+ * rather than being a status somebody once clicked.
+ */
+export const quotes = pgTable(
+  "quotes",
+  {
+    id: uuid("id").primaryKey().defaultRandom(),
+    organizationId: uuid("organization_id").notNull().references(() => organizations.id, { onDelete: "cascade" }),
+    // "QT-1042", allocated from organizations.quote_seq in the same transaction.
+    number: text("number").notNull(),
+    // Composite FK: (organization_id, customer_id) -> customers, ON DELETE SET NULL (customer_id).
+    customerId: uuid("customer_id").references(() => customers.id, { onDelete: "set null" }),
+    // Composite FK: (organization_id, location_id) -> locations, ON DELETE SET NULL (location_id).
+    locationId: uuid("location_id").references(() => locations.id, { onDelete: "set null" }),
+    // Composite FK: (organization_id, asset_id) -> assets, ON DELETE SET NULL (asset_id).
+    assetId: uuid("asset_id").references(() => assets.id, { onDelete: "set null" }),
+    // The write-up this was raised from, when it came from one.
+    // Composite FK: (organization_id, deficiency_id) -> deficiencies, ON DELETE SET NULL (deficiency_id).
+    deficiencyId: uuid("deficiency_id").references(() => deficiencies.id, { onDelete: "set null" }),
+    title: text("title").notNull(),
+    /** The covering note. Goes out as the body of the email, so it is the customer's words, not ours. */
+    summary: text("summary").notNull().default(""),
+    status: quoteStatus("status").notNull().default("draft"),
+    validUntil: day("valid_until"),
+    sentAt: timestamp("sent_at", { withTimezone: true }),
+    /** Copied at the time: the address it actually went to, which may not be the customer's current one. */
+    sentToEmail: text("sent_to_email").notNull().default(""),
+    decidedAt: timestamp("decided_at", { withTimezone: true }),
+    decidedByName: text("decided_by_name").notNull().default(""),
+    decisionNote: text("decision_note").notNull().default(""),
+    /** Set once the approved work has been raised, so it cannot be raised twice. */
+    // Composite FK: (organization_id, raised_work_order_id) -> work_orders, ON DELETE SET NULL (raised_work_order_id).
+    raisedWorkOrderId: uuid("raised_work_order_id").references(() => workOrders.id, { onDelete: "set null" }),
+    createdByUserId: uuid("created_by_user_id").references(() => users.id, { onDelete: "set null" }),
+    createdAt: createdAt(),
+  },
+  (t) => [
+    // Target for the composite (organization_id, id) foreign keys. See customers.
+    unique("quotes_org_id_uq").on(t.organizationId, t.id),
+    uniqueIndex("quotes_org_number_uq").on(t.organizationId, t.number),
+    index("quotes_org_status_idx").on(t.organizationId, t.status),
+    index("quotes_customer_idx").on(t.customerId),
+    index("quotes_deficiency_idx").on(t.deficiencyId),
+  ],
+);
+
+/** One line of a quote. Priced from the price book, or typed in by hand. */
+export const quoteLines = pgTable(
+  "quote_lines",
+  {
+    id: uuid("id").primaryKey().defaultRandom(),
+    organizationId: uuid("organization_id").notNull().references(() => organizations.id, { onDelete: "cascade" }),
+    // Composite FK: (organization_id, quote_id) -> quotes, ON DELETE CASCADE.
+    quoteId: uuid("quote_id").notNull().references(() => quotes.id, { onDelete: "cascade" }),
+    position: integer("position").notNull().default(0),
+    kind: lineKind("kind").notNull().default("part"),
+    description: text("description").notNull(),
+    quantity: doublePrecision("quantity").notNull().default(1),
+    unitPriceCents: integer("unit_price_cents").notNull().default(0),
+    taxable: boolean("taxable").notNull().default(true),
+    // Composite FK: (organization_id, price_book_item_id) -> price_book_items, ON DELETE SET NULL (price_book_item_id).
+    priceBookItemId: uuid("price_book_item_id").references(() => priceBookItems.id, { onDelete: "set null" }),
+    createdAt: createdAt(),
+  },
+  (t) => [index("quote_lines_quote_idx").on(t.quoteId, t.position)],
 );
 
 /**
@@ -696,7 +880,9 @@ export const salesOrders = pgTable(
     id: uuid("id").primaryKey().defaultRandom(),
     organizationId: uuid("organization_id").notNull().references(() => organizations.id, { onDelete: "cascade" }),
     number: text("number").notNull(),
+    // Composite FK: (organization_id, work_order_id) -> work_orders, ON DELETE CASCADE.
     workOrderId: uuid("work_order_id").notNull().references(() => workOrders.id, { onDelete: "cascade" }),
+    // Composite FK: (organization_id, customer_id) -> customers, ON DELETE SET NULL (customer_id).
     customerId: uuid("customer_id").references(() => customers.id, { onDelete: "set null" }),
     status: salesOrderStatus("status").notNull().default("draft"),
     poNumber: text("po_number").notNull().default(""),
@@ -706,6 +892,8 @@ export const salesOrders = pgTable(
     createdAt: createdAt(),
   },
   (t) => [
+    // Target for the composite (organization_id, id) foreign keys. See customers.
+    unique("sales_orders_org_id_uq").on(t.organizationId, t.id),
     uniqueIndex("sales_orders_org_number_uq").on(t.organizationId, t.number),
     index("sales_orders_wo_idx").on(t.workOrderId),
     index("sales_orders_org_status_idx").on(t.organizationId, t.status),
@@ -730,8 +918,10 @@ export const salesOrderLines = pgTable(
   {
     id: uuid("id").primaryKey().defaultRandom(),
     organizationId: uuid("organization_id").notNull().references(() => organizations.id, { onDelete: "cascade" }),
+    // Composite FK: (organization_id, sales_order_id) -> sales_orders, ON DELETE CASCADE.
     salesOrderId: uuid("sales_order_id").notNull().references(() => salesOrders.id, { onDelete: "cascade" }),
     // Which trip produced it, which is what makes a split possible.
+    // Composite FK: (organization_id, visit_id) -> visits, ON DELETE SET NULL (visit_id).
     visitId: uuid("visit_id").references(() => visits.id, { onDelete: "set null" }),
     position: integer("position").notNull().default(0),
     kind: lineKind("kind").notNull().default("part"),
@@ -742,6 +932,7 @@ export const salesOrderLines = pgTable(
     taxable: boolean("taxable").notNull().default(true),
     sourceType: salesOrderLineSource("source_type").notNull().default("manual"),
     sourceId: uuid("source_id"),
+    // Composite FK: (organization_id, price_book_item_id) -> price_book_items, ON DELETE SET NULL (price_book_item_id).
     priceBookItemId: uuid("price_book_item_id").references(() => priceBookItems.id, { onDelete: "set null" }),
     /** True once a person changed the price or quantity by hand. */
     overridden: boolean("overridden").notNull().default(false),
@@ -775,9 +966,11 @@ export const workOrderComments = pgTable(
   {
     id: uuid("id").primaryKey().defaultRandom(),
     organizationId: uuid("organization_id").notNull().references(() => organizations.id, { onDelete: "cascade" }),
+    // Composite FK: (organization_id, work_order_id) -> work_orders, ON DELETE CASCADE.
     workOrderId: uuid("work_order_id").notNull().references(() => workOrders.id, { onDelete: "cascade" }),
     // Set when the comment was written from a particular trip, so the timeline
     // can show it in context. Not required: most comments are about the job.
+    // Composite FK: (organization_id, visit_id) -> visits, ON DELETE SET NULL (visit_id).
     visitId: uuid("visit_id").references(() => visits.id, { onDelete: "set null" }),
     body: text("body").notNull(),
     visibility: commentVisibility("visibility").notNull().default("office"),
@@ -804,6 +997,7 @@ export type CommentVisibility = (typeof commentVisibility.enumValues)[number];
 export type WorkOrderPriority = (typeof workOrderPriority.enumValues)[number];
 export type DeficiencySeverity = (typeof deficiencySeverity.enumValues)[number];
 export type DeficiencyStatus = (typeof deficiencyStatus.enumValues)[number];
+export type QuoteStatus = (typeof quoteStatus.enumValues)[number];
 export type SalesOrderStatus = (typeof salesOrderStatus.enumValues)[number];
 export type SalesOrderLineSource = (typeof salesOrderLineSource.enumValues)[number];
 export type TimeEntryKind = (typeof timeEntryKind.enumValues)[number];

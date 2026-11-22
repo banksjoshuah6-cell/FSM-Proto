@@ -213,6 +213,17 @@ body {
     font-variant-numeric: tabular-nums;
     white-space: nowrap;
   }
+  /*
+   * A numeric column's heading, over its figures.
+   *
+   * `.table th` sets text-align:left and scores (0,1,1), which outranks `.num`
+   * at (0,1,0) however they are ordered — so every money and quantity heading
+   * in the product sat hard left while the numbers under it sat right. This
+   * one rule scores (0,2,1) and puts them back over their column.
+   */
+  .table th.num {
+    text-align: right;
+  }
   .link {
     color: var(--color-brand-deep);
     font-weight: 500;

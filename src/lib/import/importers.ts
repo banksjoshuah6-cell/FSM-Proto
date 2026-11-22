@@ -146,7 +146,10 @@ export async function importAssets(db: Db, orgId: string, rows: Row[]): Promise<
     let assetId: string;
     if (ref && existing.has(ref)) {
       assetId = existing.get(ref)!;
-      await db.update(schema.assets).set({ ...values, archivedAt: null }).where(eq(schema.assets.id, assetId));
+      await db
+        .update(schema.assets)
+        .set({ ...values, archivedAt: null })
+        .where(and(eq(schema.assets.organizationId, orgId), eq(schema.assets.id, assetId)));
       result.updated++;
     } else {
       const [created] = await db
@@ -165,6 +168,7 @@ export async function importAssets(db: Db, orgId: string, rows: Row[]): Promise<
         .from(schema.warrantyTerms)
         .where(
           and(
+            eq(schema.warrantyTerms.organizationId, orgId),
             eq(schema.warrantyTerms.assetId, assetId),
             eq(schema.warrantyTerms.component, component),
             eq(schema.warrantyTerms.expiresOn, warrantyExpires as string),
@@ -211,7 +215,10 @@ export async function importPriceBook(db: Db, orgId: string, rows: Row[]): Promi
     const values = { name, kind, category, unit: unitFrom(get("unit"), kind), lowCents: low, highCents: high, keywords: str(get("keywords")), notes: str(get("notes")) };
     const id = byKey.get(keyOf(name, kind, category));
     if (id) {
-      await db.update(schema.priceBookItems).set(values).where(eq(schema.priceBookItems.id, id));
+      await db
+        .update(schema.priceBookItems)
+        .set(values)
+        .where(and(eq(schema.priceBookItems.organizationId, orgId), eq(schema.priceBookItems.id, id)));
       result.updated++;
     } else {
       const [created] = await db.insert(schema.priceBookItems).values({ ...values, organizationId: orgId }).returning({ id: schema.priceBookItems.id });

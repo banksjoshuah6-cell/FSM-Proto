@@ -14,7 +14,10 @@ import {
   DEFICIENCY_STATUS_LABEL,
   isDeficiencyOpen,
 } from "@/lib/domain/pricing";
+import { describePart, minutesToHoursInput } from "@/lib/domain/deficiency-parts";
 import { listDeficiencies } from "@/lib/fsm/queries";
+import { quoteLinksByDeficiency } from "@/lib/fsm/quotes";
+import { quoteFromDeficiency } from "../quotes/actions";
 import { raiseWorkOrder, setDeficiencyStatus } from "./actions";
 
 export const metadata: Metadata = { title: "Deficiencies · Brazely" };
@@ -34,7 +37,11 @@ export default async function DeficienciesPage(props: PageProps<"/deficiencies">
   const sp = await props.searchParams;
   const show = typeof sp.show === "string" ? sp.show : "open";
 
-  const all = await listDeficiencies(await getDb(), ctx.orgId);
+  const db = await getDb();
+  const [all, quoteByDeficiency] = await Promise.all([
+    listDeficiencies(db, ctx.orgId),
+    quoteLinksByDeficiency(db, ctx.orgId),
+  ]);
   const rows = (show === "all" ? all : all.filter((d) => isDeficiencyOpen(d.status))).sort(
     (a, b) =>
       DEFICIENCY_SEVERITY_RANK[a.severity] - DEFICIENCY_SEVERITY_RANK[b.severity] ||
@@ -102,6 +109,38 @@ export default async function DeficienciesPage(props: PageProps<"/deficiencies">
                   )}
                 </div>
 
+                {(d.proposedParts.length > 0 || d.estimatedLaborMinutes !== null) && (
+                  <div className="mt-3 border-t border-line pt-3">
+                    <p className="text-[11px] font-semibold uppercase tracking-wide text-ink-soft">
+                      What the technician priced up
+                    </p>
+                    <ul className="mt-1 space-y-0.5">
+                      {d.proposedParts.map((part, index) => (
+                        <li key={index} className="text-sm text-ink-soft">
+                          {part.quantity > 1 && `${part.quantity} x `}
+                          {describePart(part)}
+                          {part.unitCostCents > 0 && ` — ${formatMoney(part.unitCostCents, { exact: true })}`}
+                        </li>
+                      ))}
+                      {d.estimatedLaborMinutes !== null && d.estimatedLaborMinutes > 0 && (
+                        <li className="text-sm text-ink-soft">
+                          About {minutesToHoursInput(d.estimatedLaborMinutes)} h of labour
+                        </li>
+                      )}
+                    </ul>
+                  </div>
+                )}
+
+                {quoteByDeficiency.get(d.id) && (
+                  <p className="mt-3 border-t border-line pt-3 text-xs text-ink-soft">
+                    Quoted as{" "}
+                    <Link href={`/quotes/${quoteByDeficiency.get(d.id)!.id}`} className="link">
+                      {quoteByDeficiency.get(d.id)!.number}
+                    </Link>
+                    .
+                  </p>
+                )}
+
                 {canAct && isDeficiencyOpen(d.status) && (
                   <div className="mt-3 flex flex-wrap gap-2 border-t border-line pt-3">
                     <form action={raiseWorkOrder.bind(null, d.id)}>
@@ -110,11 +149,19 @@ export default async function DeficienciesPage(props: PageProps<"/deficiencies">
                       </SubmitButton>
                     </form>
                     {d.status === "open" && (
-                      <form action={setDeficiencyStatus.bind(null, d.id, "quoted")}>
-                        <SubmitButton variant="secondary">Mark quoted</SubmitButton>
+                      // Builds a real quote from what the technician wrote,
+                      // rather than only moving a label: the estimate they put
+                      // on it becomes the first line, ready to be repriced.
+                      <form action={quoteFromDeficiency.bind(null, d.id)}>
+                        <SubmitButton variant="secondary">
+                          <Icon name="file" size={13} /> Quote this
+                        </SubmitButton>
                       </form>
                     )}
                     {d.status === "quoted" && (
+                      // Still here for work quoted over the phone, where there
+                      // is no document in the app to record the answer against.
+                      // A quote raised here syncs these two statuses itself.
                       <>
                         <form action={setDeficiencyStatus.bind(null, d.id, "approved")}>
                           <SubmitButton variant="secondary">Customer approved</SubmitButton>

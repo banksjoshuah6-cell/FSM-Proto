@@ -1,4 +1,5 @@
 import { z } from "zod";
+import { MAX_ESTIMATED_LABOR_MINUTES, ProposedPartsSchema } from "@/lib/domain/deficiency-parts";
 
 // The contract between a technician's phone and the server.
 //
@@ -18,6 +19,13 @@ const deficiencyFields = {
   severity: z.enum(["safety", "failing", "worn", "advisory"]),
   estimateCents: z.number().int().min(0).max(100_000_000).nullable().optional(),
   partsNeeded: z.string().max(1000).optional(),
+  /**
+   * The parts they looked up, each becoming its own quote line. Optional
+   * because a phone running an older build will not send it, and an offline
+   * queue can hold mutations written weeks before an update.
+   */
+  proposedParts: ProposedPartsSchema.optional(),
+  estimatedLaborMinutes: z.number().int().min(0).max(MAX_ESTIMATED_LABOR_MINUTES).nullable().optional(),
 } as const;
 
 export const MUTATION_SCHEMAS = {

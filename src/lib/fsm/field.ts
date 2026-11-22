@@ -1,6 +1,7 @@
 import "server-only";
-import { and, asc, desc, eq, isNull, lte, ne } from "drizzle-orm";
+import { and, asc, desc, eq, isNull, lte, ne, type SQLWrapper } from "drizzle-orm";
 import { schema, type Db } from "@/db";
+import type { ProposedPart } from "@/lib/domain/deficiency-parts";
 import type { VisitOutcome, VisitStatus, WorkOrderPriority } from "@/db/schema";
 
 // What a technician's phone needs. Deliberately a small, flat, serialisable
@@ -118,7 +119,17 @@ const visitSelection = {
   tradeName: trades.name,
 };
 
-function fieldVisitQuery(db: Db) {
+/**
+ * The technician app's shared join, with the organization predicate built in.
+ *
+ * `orgId` is a required parameter and the extra conditions are arguments rather
+ * than a chained `.where()`, because drizzle's `.where()` replaces the clause
+ * instead of adding to it: a caller that chained its own would have silently
+ * dropped the organization filter. Taking the conditions here means the scope
+ * cannot be left off, and every row this join can return is one this
+ * organization owns.
+ */
+function fieldVisitQuery(db: Db, orgId: string, ...conditions: (SQLWrapper | undefined)[]) {
   return db
     .select(visitSelection)
     .from(visits)
@@ -126,7 +137,8 @@ function fieldVisitQuery(db: Db) {
     .leftJoin(customers, eq(customers.id, workOrders.customerId))
     .leftJoin(locations, eq(locations.id, workOrders.locationId))
     .leftJoin(assets, eq(assets.id, workOrders.assetId))
-    .leftJoin(trades, eq(trades.id, workOrders.tradeId));
+    .leftJoin(trades, eq(trades.id, workOrders.tradeId))
+    .where(and(eq(visits.organizationId, orgId), ...conditions));
 }
 
 /** Dates are sent as plain strings so the payload survives JSON unchanged. */
@@ -160,18 +172,15 @@ const FINISHED: VisitStatus[] = ["completed", "cancelled"];
  * and the work still open from before it.
  */
 export async function loadTechnicianDay(db: Db, orgId: string, technicianId: string, today: string): Promise<FieldVisit[]> {
-  const rows = await fieldVisitQuery(db)
-    .where(
-      and(
-        eq(visits.organizationId, orgId),
-        eq(visits.technicianId, technicianId),
-        lte(visits.scheduledDate, today),
-        // Parked by dispatch: still open, still assigned, deliberately not on
-        // the phone until somebody releases it.
-        isNull(visits.heldAt),
-      ),
-    )
-    .orderBy(asc(visits.scheduledDate), asc(visits.startMinute));
+  const rows = await fieldVisitQuery(
+    db,
+    orgId,
+    eq(visits.technicianId, technicianId),
+    lte(visits.scheduledDate, today),
+    // Parked by dispatch: still open, still assigned, deliberately not on
+    // the phone until somebody releases it.
+    isNull(visits.heldAt),
+  ).orderBy(asc(visits.scheduledDate), asc(visits.startMinute));
 
   return rows
     .filter((r) => {
@@ -191,9 +200,7 @@ export function carriedOver(dayVisits: FieldVisit[], today: string): FieldVisit[
 }
 
 export async function getFieldVisit(db: Db, orgId: string, technicianId: string, visitId: string): Promise<FieldVisit | null> {
-  const [row] = await fieldVisitQuery(db)
-    .where(and(eq(visits.organizationId, orgId), eq(visits.id, visitId), eq(visits.technicianId, technicianId)))
-    .limit(1);
+  const [row] = await fieldVisitQuery(db, orgId, eq(visits.id, visitId), eq(visits.technicianId, technicianId)).limit(1);
   return row ? toFieldVisit(row) : null;
 }
 
@@ -221,7 +228,11 @@ export interface VisitWork {
     severity: string;
     status: string;
     estimateCents: number | null;
+    /** Free text from before parts were listed individually. */
     partsNeeded: string;
+    /** One entry per part they looked up; each becomes a line on the quote. */
+    proposedParts: ProposedPart[];
+    estimatedLaborMinutes: number | null;
   }[];
   signoff: { signerName: string; signerTitle: string; signedAt: string } | null;
 }
@@ -259,6 +270,8 @@ export async function loadVisitWork(db: Db, orgId: string, visitId: string): Pro
         status: deficiencies.status,
         estimateCents: deficiencies.estimateCents,
         partsNeeded: deficiencies.partsNeeded,
+        proposedParts: deficiencies.proposedParts,
+        estimatedLaborMinutes: deficiencies.estimatedLaborMinutes,
       })
       .from(deficiencies)
       .where(and(eq(deficiencies.organizationId, orgId), eq(deficiencies.visitId, visitId)))
