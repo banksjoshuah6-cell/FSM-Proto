@@ -9,7 +9,15 @@ import { formatDate, isoDateOf } from "@/lib/domain/dates";
 import { formatMoney } from "@/lib/domain/money";
 import { formatDuration, minutesToLabel } from "@/lib/domain/schedule";
 import { VISIT_STATUS_LABEL, VISIT_STATUS_TONE } from "@/lib/domain/visits";
-import { getFieldVisit, listFieldPriceBook, loadVisitWork, recentAssetHistory } from "@/lib/fsm/field";
+import { CATEGORY_NAMES } from "@/lib/domain/categories";
+import { EquipmentPicker } from "@/components/field/equipment-picker";
+import {
+  getFieldVisit,
+  listFieldPriceBook,
+  listSiteEquipment,
+  loadVisitWork,
+  recentAssetHistory,
+} from "@/lib/fsm/field";
 import { JobWorkspace } from "@/components/field/job-workspace";
 import { loadWorkOrderTimeline } from "@/lib/fsm/timeline";
 import { visibleTo } from "@/lib/domain/timeline";
@@ -46,11 +54,12 @@ export default async function JobPage(props: PageProps<"/field/jobs/[visitId]">)
     );
   }
 
-  const [work, history, priceBook, fullTimeline] = await Promise.all([
+  const [work, history, priceBook, fullTimeline, siteEquipment] = await Promise.all([
     loadVisitWork(db, ctx.orgId, visit.id),
     visit.assetId ? recentAssetHistory(db, ctx.orgId, visit.assetId, visit.id) : Promise.resolve([]),
     listFieldPriceBook(db, ctx.orgId),
     loadWorkOrderTimeline(db, ctx.orgId, visit.workOrderId),
+    visit.locationId ? listSiteEquipment(db, ctx.orgId, visit.locationId) : Promise.resolve([]),
   ]);
   // Filtered on the server: a comment the office marked internal never reaches
   // the phone at all, rather than being sent and then hidden in the markup.
@@ -111,13 +120,27 @@ export default async function JobPage(props: PageProps<"/field/jobs/[visitId]">)
         )}
       </Section>
 
-      {visit.assetName && (
-        <Section title="Equipment">
-          <p className="text-sm font-medium text-ink">{visit.assetName}</p>
-          <p className="text-xs text-ink-soft">
-            {[visit.assetCategory, visit.assetManufacturer, visit.assetModel].filter(Boolean).join(" · ")}
-          </p>
-          {visit.assetSerial && <p className="text-xs text-ink-faint">Serial {visit.assetSerial}</p>}
+      {/* Always shown, even with nothing on it: a job with the wrong machine
+          on it and a job with none both need the same fix. */}
+      <Section title="Equipment">
+        <EquipmentPicker
+          visitId={visit.id}
+          locationId={visit.locationId}
+          current={
+            visit.assetId
+              ? {
+                  id: visit.assetId,
+                  name: visit.assetName ?? "",
+                  category: visit.assetCategory,
+                  manufacturer: visit.assetManufacturer,
+                  model: visit.assetModel,
+                  serial: visit.assetSerial,
+                }
+              : null
+          }
+          siteEquipment={siteEquipment}
+          categories={CATEGORY_NAMES}
+        />
           {history.length > 0 && (
             <>
               <p className="mt-3 text-[11px] font-semibold uppercase tracking-wide text-ink-soft">
@@ -134,8 +157,7 @@ export default async function JobPage(props: PageProps<"/field/jobs/[visitId]">)
               </ul>
             </>
           )}
-        </Section>
-      )}
+      </Section>
 
       <JobWorkspace
         visitId={visit.id}

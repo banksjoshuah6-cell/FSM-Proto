@@ -2,6 +2,7 @@ import { and, eq, isNull, sql } from "drizzle-orm";
 import { getDb, schema, type Db } from "@/db";
 import type { VisitStatus } from "@/db/schema";
 import { getCurrentUser, type Ctx } from "@/lib/dal";
+import { normalizeCategory } from "@/lib/domain/categories";
 import { hasSurface } from "@/lib/domain/roles";
 import {
   MUTATION_SCHEMAS,
@@ -13,6 +14,7 @@ import {
 import { canTransition, isTerminal as isTerminalStatus, stampFor } from "@/lib/domain/visits";
 import { TECHNICIAN_COMMENT_VISIBILITY } from "@/lib/domain/timeline";
 import { refreshSalesOrder } from "@/lib/fsm/billing";
+import { stockedItem, vanForTechnician } from "@/lib/fsm/inventory";
 import { refreshWorkOrderStatus } from "@/lib/fsm/work-orders";
 
 // Everything a technician records arrives here.
@@ -242,12 +244,16 @@ const APPLIERS: {
       })
       .onConflictDoNothing()
       .returning({ id: schema.visitParts.id });
+    // Only when a row was actually inserted. onConflictDoNothing returns
+    // nothing on a replay, which is exactly the signal needed here: a replayed
+    // part.add must not take a second unit off the van.
+    if (row) await drawDownFromVan(db, caller, row.id, priceBookItemId, payload.quantity);
     await refreshSalesOrder(db, caller.ctx.orgId, visit.workOrderId);
     return { entityId: row?.id };
   },
 
   "part.remove": async (db, caller, visit, payload) => {
-    await db
+    const [removed] = await db
       .delete(schema.visitParts)
       .where(
         and(
@@ -260,7 +266,12 @@ const APPLIERS: {
           // would have no idea it happened.
           eq(schema.visitParts.createdByUserId, caller.ctx.userId),
         ),
-      );
+      )
+      .returning({ id: schema.visitParts.id, priceBookItemId: schema.visitParts.priceBookItemId, quantity: schema.visitParts.quantity });
+    // Put it back, as a new movement rather than by deleting the old one. The
+    // ledger is append-only: what happened is that a part was taken off the van
+    // and then put back, and both of those are true.
+    if (removed) await returnToVan(db, caller, removed.priceBookItemId, removed.quantity);
     await refreshSalesOrder(db, caller.ctx.orgId, visit.workOrderId);
     return {};
   },
@@ -301,19 +312,133 @@ const APPLIERS: {
     return { entityId: row?.id };
   },
 
+  /**
+   * Puts the job on a different piece of equipment.
+   *
+   * Only equipment at the same site. That boundary is the whole safety of the
+   * feature: pointing a job at a machine on somebody else's premises would
+   * move its service history and its warranty cover with it, and a mistyped
+   * tap should not be able to do that. A job with no site recorded takes the
+   * site from the equipment instead, which is what the office form does.
+   */
+  "visit.asset": async (db, caller, visit, payload) => {
+    const [workOrder] = await db
+      .select({ id: schema.workOrders.id, locationId: schema.workOrders.locationId })
+      .from(schema.workOrders)
+      .where(and(eq(schema.workOrders.organizationId, caller.ctx.orgId), eq(schema.workOrders.id, visit.workOrderId)))
+      .limit(1);
+    if (!workOrder) throw new Rejected("NOT_FOUND", "That job isn't here any more.");
+
+    if (payload.assetId === null) {
+      await db
+        .update(schema.workOrders)
+        .set({ assetId: null })
+        .where(and(eq(schema.workOrders.organizationId, caller.ctx.orgId), eq(schema.workOrders.id, workOrder.id)));
+      await refreshSalesOrder(db, caller.ctx.orgId, visit.workOrderId);
+      return {};
+    }
+
+    const [asset] = await db
+      .select({ id: schema.assets.id, locationId: schema.assets.locationId, name: schema.assets.name })
+      .from(schema.assets)
+      .where(
+        and(
+          eq(schema.assets.organizationId, caller.ctx.orgId),
+          eq(schema.assets.id, payload.assetId),
+          isNull(schema.assets.archivedAt),
+        ),
+      )
+      .limit(1);
+    if (!asset) throw new Rejected("NOT_FOUND", "That equipment isn't on this system.");
+    if (workOrder.locationId && asset.locationId !== workOrder.locationId) {
+      throw new Rejected("FORBIDDEN", "That equipment is at a different site.");
+    }
+
+    await db
+      .update(schema.workOrders)
+      .set({ assetId: asset.id, ...(workOrder.locationId ? {} : { locationId: asset.locationId }) })
+      .where(and(eq(schema.workOrders.organizationId, caller.ctx.orgId), eq(schema.workOrders.id, workOrder.id)));
+    // The price book matches parts by the asset's category, so what the job is
+    // on changes what the job is worth.
+    await refreshSalesOrder(db, caller.ctx.orgId, visit.workOrderId);
+    return { entityId: asset.id };
+  },
+
+  /**
+   * Registers equipment that was never on the asset register.
+   *
+   * It lands at the job's site, because that is where the technician is
+   * standing. A job with no site recorded has nowhere to put it, and guessing
+   * would be worse than refusing.
+   */
+  "asset.create": async (db, caller, visit, payload) => {
+    const [workOrder] = await db
+      .select({ id: schema.workOrders.id, locationId: schema.workOrders.locationId })
+      .from(schema.workOrders)
+      .where(and(eq(schema.workOrders.organizationId, caller.ctx.orgId), eq(schema.workOrders.id, visit.workOrderId)))
+      .limit(1);
+    if (!workOrder?.locationId) {
+      throw new Rejected("FORBIDDEN", "This job has no site on it, so there is nowhere to add equipment.");
+    }
+
+    const [asset] = await db
+      .insert(schema.assets)
+      .values({
+        organizationId: caller.ctx.orgId,
+        locationId: workOrder.locationId,
+        name: payload.name,
+        category: normalizeCategory(payload.category),
+        manufacturer: payload.manufacturer ?? "",
+        model: payload.model ?? "",
+        serial: payload.serial ?? "",
+        // So the office can see which of these came off a nameplate in the field.
+        source: "field",
+      })
+      .returning({ id: schema.assets.id });
+
+    if (payload.attachToJob) {
+      await db
+        .update(schema.workOrders)
+        .set({ assetId: asset.id })
+        .where(and(eq(schema.workOrders.organizationId, caller.ctx.orgId), eq(schema.workOrders.id, workOrder.id)));
+      await refreshSalesOrder(db, caller.ctx.orgId, visit.workOrderId);
+    }
+    return { entityId: asset.id };
+  },
+
   "deficiency.add": async (db, caller, visit, payload) => {
     const [workOrder] = await db
       .select({ assetId: schema.workOrders.assetId, locationId: schema.workOrders.locationId, customerId: schema.workOrders.customerId })
       .from(schema.workOrders)
       .where(and(eq(schema.workOrders.organizationId, caller.ctx.orgId), eq(schema.workOrders.id, visit.workOrderId)))
       .limit(1);
+    // A write-up can name a different unit at the same site. Checked against
+    // this company and that site, because an id off a phone is an id off a
+    // phone; anything unrecognised falls back to the job's own equipment
+    // rather than being refused, since the finding itself is still true.
+    let namedAsset: string | null = null;
+    if (payload.assetId) {
+      const [other] = await db
+        .select({ id: schema.assets.id })
+        .from(schema.assets)
+        .where(
+          and(
+            eq(schema.assets.organizationId, caller.ctx.orgId),
+            eq(schema.assets.id, payload.assetId),
+            workOrder?.locationId ? eq(schema.assets.locationId, workOrder.locationId) : isNull(schema.assets.id),
+          ),
+        )
+        .limit(1);
+      namedAsset = other?.id ?? null;
+    }
+
     const [row] = await db
       .insert(schema.deficiencies)
       .values({
         organizationId: caller.ctx.orgId,
         visitId: visit.id,
         workOrderId: visit.workOrderId,
-        assetId: workOrder?.assetId ?? null,
+        assetId: namedAsset ?? workOrder?.assetId ?? null,
         locationId: workOrder?.locationId ?? null,
         customerId: workOrder?.customerId ?? null,
         title: payload.title,
@@ -387,6 +512,70 @@ const APPLIERS: {
     );
   },
 };
+
+/**
+ * Takes a part off the technician's van when they log it on a job.
+ *
+ * Silent in every case where there is nothing sensible to move: the part was
+ * typed in rather than picked off the book, the item is not one the company
+ * keeps stock of, or this technician has not been given a van. None of those
+ * is an error — a van is optional, and plenty of parts are bought to order.
+ *
+ * It never refuses. A technician logging a part the van is not recorded as
+ * holding is reporting what they actually fitted; the van's figure was stale,
+ * not the work. The balance goes negative and the office sees it flagged.
+ * Refusing would be worse than wrong here: part.add is reached offline, and a
+ * rejection is terminal — the phone would drop the record of real work.
+ */
+async function drawDownFromVan(
+  db: Db,
+  caller: FieldCaller,
+  visitPartId: string,
+  priceBookItemId: string | null,
+  quantity: number,
+): Promise<void> {
+  if (!priceBookItemId) return;
+  const item = await stockedItem(db, caller.ctx.orgId, priceBookItemId);
+  if (!item) return;
+  const vanId = await vanForTechnician(db, caller.ctx.orgId, caller.technicianId);
+  if (!vanId) return;
+
+  await db.insert(schema.stockMovements).values({
+    organizationId: caller.ctx.orgId,
+    stockLocationId: vanId,
+    priceBookItemId: item.id,
+    quantity: -Math.abs(quantity),
+    reason: "consumption",
+    unitCostCents: item.unitCostCents,
+    visitPartId,
+    createdByUserId: caller.ctx.userId,
+  });
+}
+
+/** The other half: a part retracted from a job goes back on the van. */
+async function returnToVan(
+  db: Db,
+  caller: FieldCaller,
+  priceBookItemId: string | null,
+  quantity: number,
+): Promise<void> {
+  if (!priceBookItemId) return;
+  const item = await stockedItem(db, caller.ctx.orgId, priceBookItemId);
+  if (!item) return;
+  const vanId = await vanForTechnician(db, caller.ctx.orgId, caller.technicianId);
+  if (!vanId) return;
+
+  await db.insert(schema.stockMovements).values({
+    organizationId: caller.ctx.orgId,
+    stockLocationId: vanId,
+    priceBookItemId: item.id,
+    quantity: Math.abs(quantity),
+    reason: "correction",
+    unitCostCents: item.unitCostCents,
+    note: "Part taken back off a job",
+    createdByUserId: caller.ctx.userId,
+  });
+}
 
 /** Closes this technician's running clocks on the visit at the given instant. */
 async function closeRunningClocks(db: Db, caller: FieldCaller, visitId: string, at: Date): Promise<void> {

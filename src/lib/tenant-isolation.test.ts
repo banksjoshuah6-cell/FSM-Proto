@@ -82,6 +82,7 @@ interface Org {
   deficiencyId: string;
   commentId: string;
   warrantyTermId: string;
+  stockLocationId: string;
 }
 
 /** One complete company: everything an action might be handed the id of. */
@@ -121,7 +122,19 @@ async function seedOrg(db: Db, slug: string): Promise<Org> {
     .returning();
   const [priceBookItem] = await db
     .insert(schema.priceBookItems)
-    .values({ organizationId: org.id, name: `${slug} Compressor`, kind: "part", lowCents: 100_00, highCents: 200_00 })
+    .values({
+      organizationId: org.id,
+      name: `${slug} Compressor`,
+      kind: "part",
+      lowCents: 100_00,
+      highCents: 200_00,
+      unitCostCents: 60_00,
+      stockTracked: true,
+    })
+    .returning();
+  const [stockLocation] = await db
+    .insert(schema.stockLocations)
+    .values({ organizationId: org.id, kind: "van", name: `${slug} Van`, technicianId: null })
     .returning();
   const [workOrder] = await db
     .insert(schema.workOrders)
@@ -189,6 +202,11 @@ async function seedOrg(db: Db, slug: string): Promise<Org> {
     .values({ organizationId: org.id, assetId: asset.id, component: "Compressor", expiresOn: "2030-01-01" })
     .returning();
 
+  await db
+    .update(schema.stockLocations)
+    .set({ technicianId: technician.id })
+    .where(eq(schema.stockLocations.id, stockLocation.id));
+
   return {
     orgId: org.id,
     userId: user.id,
@@ -207,6 +225,7 @@ async function seedOrg(db: Db, slug: string): Promise<Org> {
     deficiencyId: deficiency.id,
     commentId: comment.id,
     warrantyTermId: term.id,
+    stockLocationId: stockLocation.id,
   };
 }
 
@@ -795,5 +814,218 @@ describe("the database refuses it even when the code does not", () => {
       .returning();
     expect(row.customerId).toBeNull();
     expect(row.organizationId).toBe(B.orgId);
+  });
+});
+
+describe("stock stays inside the company that owns it", () => {
+  it("will not receive stock into another company's van", async () => {
+    const { recordMovement } = await import("@/app/(app)/inventory/actions");
+    const result = await recordMovement(
+      "receipt",
+      B.priceBookItemId,
+      undefined,
+      form({ stockLocationId: A.stockLocationId, quantity: "5", note: "" }),
+    );
+    expect(result?.error).toBeTruthy();
+
+    const moves = await h.db
+      .select()
+      .from(schema.stockMovements)
+      .where(eq(schema.stockMovements.stockLocationId, A.stockLocationId));
+    expect(moves).toHaveLength(0);
+  });
+
+  it("will not move another company's part", async () => {
+    const { recordMovement } = await import("@/app/(app)/inventory/actions");
+    const result = await recordMovement(
+      "receipt",
+      A.priceBookItemId,
+      undefined,
+      form({ stockLocationId: B.stockLocationId, quantity: "5", note: "" }),
+    );
+    expect(result?.error).toBeTruthy();
+    const moves = await h.db
+      .select()
+      .from(schema.stockMovements)
+      .where(eq(schema.stockMovements.priceBookItemId, A.priceBookItemId));
+    expect(moves).toHaveLength(0);
+  });
+
+  it("will not transfer out of another company's van", async () => {
+    const { recordTransfer } = await import("@/app/(app)/inventory/actions");
+    const result = await recordTransfer(
+      B.priceBookItemId,
+      undefined,
+      form({ fromStockLocationId: A.stockLocationId, toStockLocationId: B.stockLocationId, quantity: "1", note: "" }),
+    );
+    expect(result?.error).toBeTruthy();
+  });
+
+  it("will not hand another company's technician a van", async () => {
+    const { saveStockLocation } = await import("@/app/(app)/inventory/actions");
+    const result = await saveStockLocation(
+      null,
+      undefined,
+      form({ name: "Borrowed driver", kind: "van", technicianId: A.technicianId, notes: "" }),
+    );
+    expect(result?.error).toBeTruthy();
+
+    const found = await h.db
+      .select()
+      .from(schema.stockLocations)
+      .where(and(eq(schema.stockLocations.organizationId, B.orgId), eq(schema.stockLocations.name, "Borrowed driver")));
+    expect(found).toHaveLength(0);
+  });
+
+  it("cannot retire another company's van", async () => {
+    const { setStockLocationActive } = await import("@/app/(app)/inventory/actions");
+    await setStockLocationActive(A.stockLocationId, false);
+    const [van] = await h.db
+      .select()
+      .from(schema.stockLocations)
+      .where(eq(schema.stockLocations.id, A.stockLocationId))
+      .limit(1);
+    expect(van.active).toBe(true);
+  });
+
+  it("will not add stock to another company's van from that van's page", async () => {
+    const { recordMovementAtLocation } = await import("@/app/(app)/inventory/actions");
+    const result = await recordMovementAtLocation(
+      "receipt",
+      A.stockLocationId,
+      undefined,
+      form({ priceBookItemId: B.priceBookItemId, quantity: "5", note: "" }),
+    );
+    expect(result?.error).toBeTruthy();
+    const moves = await h.db
+      .select()
+      .from(schema.stockMovements)
+      .where(eq(schema.stockMovements.stockLocationId, A.stockLocationId));
+    expect(moves).toHaveLength(0);
+  });
+
+  it("will not put another company's part on our own van", async () => {
+    const { recordMovementAtLocation } = await import("@/app/(app)/inventory/actions");
+    const result = await recordMovementAtLocation(
+      "receipt",
+      B.stockLocationId,
+      undefined,
+      form({ priceBookItemId: A.priceBookItemId, quantity: "5", note: "" }),
+    );
+    expect(result?.error).toBeTruthy();
+    const moves = await h.db
+      .select()
+      .from(schema.stockMovements)
+      .where(eq(schema.stockMovements.priceBookItemId, A.priceBookItemId));
+    expect(moves).toHaveLength(0);
+  });
+
+  it("will not send stock to another company's van", async () => {
+    const { recordTransferFrom } = await import("@/app/(app)/inventory/actions");
+    const result = await recordTransferFrom(
+      B.stockLocationId,
+      undefined,
+      form({ priceBookItemId: B.priceBookItemId, toStockLocationId: A.stockLocationId, quantity: "1", note: "" }),
+    );
+    expect(result?.error).toBeTruthy();
+  });
+
+  it("cannot rename another company's van", async () => {
+    const { saveStockLocation } = await import("@/app/(app)/inventory/actions");
+    const result = await saveStockLocation(
+      A.stockLocationId,
+      undefined,
+      form({ name: "Renamed by bravo", kind: "van", notes: "" }),
+    );
+    expect(result?.error).toBeTruthy();
+    const [van] = await h.db
+      .select()
+      .from(schema.stockLocations)
+      .where(eq(schema.stockLocations.id, A.stockLocationId))
+      .limit(1);
+    expect(van.name).toBe("alpha Van");
+  });
+
+  it("the database refuses a movement that spans two companies", async () => {
+    // Belt and braces behind the four checks above: even with every query
+    // wrong, the composite key will not let bravo's van hold alpha's part.
+    const constraint = await refusedBy(
+      h.db.insert(schema.stockMovements).values({
+        organizationId: B.orgId,
+        stockLocationId: B.stockLocationId,
+        priceBookItemId: A.priceBookItemId,
+        quantity: 1,
+        reason: "receipt",
+      }),
+    );
+    expect(constraint).toBe("stock_movements_price_book_item_id_price_book_items_id_fk");
+  });
+});
+
+describe("invoicing stays inside the company that raised it", () => {
+  it("will not raise an invoice against another company's customer", async () => {
+    const { raiseInvoice } = await import("@/app/(app)/invoices/actions");
+    const result = await raiseInvoice(
+      undefined,
+      form({ customerId: A.customerId, terms: "net_30", notes: "" }),
+    ).catch((e: unknown) => (e instanceof Redirected ? "redirected" : Promise.reject(e)));
+    expect(typeof result === "object" && result?.error).toBeTruthy();
+
+    const raised = await h.db.select().from(schema.invoices).where(eq(schema.invoices.customerId, A.customerId));
+    expect(raised).toHaveLength(0);
+  });
+
+  it("will not pull another company's job onto our invoice", async () => {
+    const { raiseInvoice } = await import("@/app/(app)/invoices/actions");
+    // Bravo's own customer, but alpha's sales order ticked on the form.
+    const fd = form({ customerId: B.customerId, terms: "net_30", notes: "" });
+    fd.append("salesOrderIds", A.salesOrderId);
+    const result = await raiseInvoice(undefined, fd).catch((e: unknown) =>
+      e instanceof Redirected ? "redirected" : Promise.reject(e),
+    );
+    expect(typeof result === "object" && result?.error).toBeTruthy();
+
+    const [alpha] = await h.db
+      .select()
+      .from(schema.salesOrders)
+      .where(eq(schema.salesOrders.id, A.salesOrderId))
+      .limit(1);
+    expect(alpha.invoiceId).toBeNull();
+    expect(alpha.status).toBe("draft");
+  });
+
+  it("cannot mark another company's invoice sent or paid", async () => {
+    const { markInvoicePaid, markInvoiceSent, setInvoiceStatus } = await import("@/app/(app)/invoices/actions");
+    const [theirs] = await h.db
+      .insert(schema.invoices)
+      .values({
+        organizationId: A.orgId,
+        number: "INV-9001",
+        customerId: A.customerId,
+        customerName: "alpha Customer",
+        status: "sent",
+        terms: "net_30",
+      })
+      .returning();
+
+    expect((await markInvoiceSent(theirs.id, undefined, form({ sentToEmail: "x@y.test" })))?.error).toBeTruthy();
+    expect((await markInvoicePaid(theirs.id, undefined, form({ paymentReference: "x" })))?.error).toBeTruthy();
+    await setInvoiceStatus(theirs.id, "void");
+
+    const [after] = await h.db.select().from(schema.invoices).where(eq(schema.invoices.id, theirs.id)).limit(1);
+    expect(after.status).toBe("sent");
+    expect(after.paidAt).toBeNull();
+  });
+
+  it("the database refuses an invoice addressed to another company's customer", async () => {
+    const constraint = await refusedBy(
+      h.db.insert(schema.invoices).values({
+        organizationId: B.orgId,
+        number: "INV-9002",
+        customerId: A.customerId,
+        customerName: "borrowed",
+      }),
+    );
+    expect(constraint).toBe("invoices_customer_id_customers_id_fk");
   });
 });

@@ -113,6 +113,34 @@
       "when": 1795378360392,
       "tag": "0015_deficiency_parts",
       "breakpoints": true
+    },
+    {
+      "idx": 16,
+      "version": "7",
+      "when": 1795380658403,
+      "tag": "0016_stock",
+      "breakpoints": true
+    },
+    {
+      "idx": 17,
+      "version": "7",
+      "when": 1795380668880,
+      "tag": "0017_stock_org_fks",
+      "breakpoints": true
+    },
+    {
+      "idx": 18,
+      "version": "7",
+      "when": 1795383846036,
+      "tag": "0018_invoices",
+      "breakpoints": true
+    },
+    {
+      "idx": 19,
+      "version": "7",
+      "when": 1795383853087,
+      "tag": "0019_invoice_org_fks",
+      "breakpoints": true
     }
   ]
 }

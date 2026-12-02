@@ -102,6 +102,14 @@ export const deficiencyStatus = pgEnum("deficiency_status", [
  */
 export const quoteStatus = pgEnum("quote_status", ["draft", "sent", "approved", "declined", "cancelled"]);
 export const salesOrderStatus = pgEnum("sales_order_status", ["draft", "ready", "invoiced", "cancelled"]);
+/**
+ * An invoice's life. "void" rather than deleting: an invoice number that has
+ * been near a customer is part of the books even when it was a mistake, and a
+ * gap in the sequence is the thing an accountant asks about.
+ */
+export const invoiceStatus = pgEnum("invoice_status", ["draft", "sent", "paid", "void"]);
+/** When payment is due, counted from the day it was issued. */
+export const invoiceTerms = pgEnum("invoice_terms", ["on_receipt", "net_7", "net_15", "net_30", "net_60"]);
 export const salesOrderLineSource = pgEnum("sales_order_line_source", ["part", "time", "manual"]);
 export const noteVisibility = pgEnum("note_visibility", ["internal", "customer"]);
 /**
@@ -113,6 +121,19 @@ export const commentVisibility = pgEnum("comment_visibility", ["office", "techni
 export const attachmentKind = pgEnum("attachment_kind", ["photo", "signature", "document"]);
 export const syncStatus = pgEnum("sync_status", ["applied", "rejected"]);
 export const lineKind = pgEnum("line_kind", ["part", "labor", "travel", "other"]);
+/** Where stock sits. A van is not a place you send a work order, so it is not a location. */
+export const stockLocationKind = pgEnum("stock_location_kind", ["warehouse", "van"]);
+/**
+ * Why stock moved. Every movement carries one, because a balance nobody can
+ * explain is a balance nobody trusts.
+ */
+export const stockMoveReason = pgEnum("stock_move_reason", [
+  "receipt",
+  "transfer",
+  "consumption",
+  "correction",
+  "adjustment",
+]);
 export const organizations = pgTable("organizations", {
   id: uuid("id").primaryKey().defaultRandom(),
   name: text("name").notNull(),
@@ -121,6 +142,7 @@ export const organizations = pgTable("organizations", {
   workOrderSeq: integer("work_order_seq").notNull().default(0),
   salesOrderSeq: integer("sales_order_seq").notNull().default(0),
   quoteSeq: integer("quote_seq").notNull().default(0),
+  invoiceSeq: integer("invoice_seq").notNull().default(0),
   createdAt: createdAt(),
 });
 
@@ -285,6 +307,22 @@ export const priceBookItems = pgTable(
     // Null means the price applies to every equipment category.
     category: text("category"),
     unit: text("unit").notNull().default("each"),
+    /** The manufacturer's number: what actually gets ordered, and what a van shelf is labelled with. */
+    sku: text("sku"),
+    /**
+     * What you pay for it. Distinct from the low/high pair below, which is what
+     * you charge — that range is a leftover from when this table's job was
+     * judging somebody else's quote. Without this the product has no cost data
+     * at all, which is why unit_cost_cents on visit_parts and sales_order_lines
+     * has never had anything to put in it.
+     */
+    unitCostCents: integer("unit_cost_cents"),
+    /**
+     * Whether you hold stock of it. False for labour and travel, which live in
+     * this table as rows and must never acquire a balance, and false for parts
+     * you always buy to order.
+     */
+    stockTracked: boolean("stock_tracked").notNull().default(false),
     lowCents: integer("low_cents").notNull(),
     highCents: integer("high_cents").notNull(),
     keywords: text("keywords").notNull().default(""),
@@ -578,6 +616,98 @@ export const visitParts = pgTable(
   (t) => [
     uniqueIndex("visit_parts_client_uq").on(t.organizationId, t.clientId),
     index("visit_parts_visit_idx").on(t.visitId),
+    // Target for the composite (organization_id, id) foreign keys. See customers.
+    // Added because a stock movement points back at the part that caused it.
+    unique("visit_parts_org_id_uq").on(t.organizationId, t.id),
+  ],
+);
+
+/**
+ * Somewhere stock sits: the warehouse, or a van.
+ *
+ * Its own table rather than a kind column on `locations`, because a van is not
+ * a place you send a work order. listSiteOptions returns every location whose
+ * customer is null, so a van modelled as a location would turn up in the
+ * job-site picker the day it was created.
+ *
+ * The technician link is what makes draw-down possible: when somebody logs a
+ * part on a job, this is how the office knows which van it came off.
+ */
+export const stockLocations = pgTable(
+  "stock_locations",
+  {
+    id: uuid("id").primaryKey().defaultRandom(),
+    organizationId: uuid("organization_id").notNull().references(() => organizations.id, { onDelete: "cascade" }),
+    kind: stockLocationKind("kind").notNull(),
+    name: text("name").notNull(),
+    /**
+     * Whose van. Null for a warehouse, and null for a van nobody is driving
+     * yet. Not unique: a crew can share one, and the roster already allows
+     * subcontractors with no van at all.
+     */
+    // Composite FK: (organization_id, technician_id) -> technicians, ON DELETE SET NULL (technician_id).
+    technicianId: uuid("technician_id").references(() => technicians.id, { onDelete: "set null" }),
+    /** Where a warehouse physically is, borrowed from the in-house estate. */
+    // Composite FK: (organization_id, location_id) -> locations, ON DELETE SET NULL (location_id).
+    locationId: uuid("location_id").references(() => locations.id, { onDelete: "set null" }),
+    notes: text("notes").notNull().default(""),
+    active: boolean("active").notNull().default(true),
+    createdAt: createdAt(),
+  },
+  (t) => [
+    // Target for the composite (organization_id, id) foreign keys. See customers.
+    unique("stock_locations_org_id_uq").on(t.organizationId, t.id),
+    uniqueIndex("stock_locations_org_name_uq").on(t.organizationId, t.name),
+    index("stock_locations_org_kind_idx").on(t.organizationId, t.kind),
+  ],
+);
+
+/**
+ * Every movement of stock, ever. Append-only.
+ *
+ * On-hand is sum(quantity) grouped by location and item, not a column somebody
+ * updates. That is deliberate: a technician's consumption arrives through an
+ * offline sync that may replay, or land hours after the part was fitted. A late
+ * "+1" against a ledger is still correct whenever it turns up, where a late
+ * "set quantity = quantity - 1" against a counter is a guess about what the
+ * counter held in between.
+ *
+ * Nothing here is edited or deleted. A mistake is corrected by posting the
+ * opposite movement, so the history shows what happened and what was done about
+ * it, rather than quietly becoming a different number.
+ */
+export const stockMovements = pgTable(
+  "stock_movements",
+  {
+    id: uuid("id").primaryKey().defaultRandom(),
+    organizationId: uuid("organization_id").notNull().references(() => organizations.id, { onDelete: "cascade" }),
+    // Composite FK: (organization_id, stock_location_id) -> stock_locations, ON DELETE CASCADE.
+    stockLocationId: uuid("stock_location_id").notNull().references(() => stockLocations.id, { onDelete: "cascade" }),
+    // Composite FK: (organization_id, price_book_item_id) -> price_book_items, ON DELETE CASCADE.
+    priceBookItemId: uuid("price_book_item_id").notNull().references(() => priceBookItems.id, { onDelete: "cascade" }),
+    /** Signed. Negative is stock leaving. */
+    quantity: doublePrecision("quantity").notNull(),
+    reason: stockMoveReason("reason").notNull(),
+    /**
+     * What it cost at the moment it moved. Copied rather than read back off the
+     * item later, because the item's cost changes and what this job consumed
+     * does not.
+     */
+    unitCostCents: integer("unit_cost_cents"),
+    /** The job line that caused it, when a technician's work did. */
+    // Composite FK: (organization_id, visit_part_id) -> visit_parts, ON DELETE SET NULL (visit_part_id).
+    visitPartId: uuid("visit_part_id").references(() => visitParts.id, { onDelete: "set null" }),
+    /** The two halves of a transfer share one of these, so they read as one act. */
+    transferGroupId: uuid("transfer_group_id"),
+    note: text("note").notNull().default(""),
+    createdByUserId: uuid("created_by_user_id").references(() => users.id, { onDelete: "set null" }),
+    createdAt: createdAt(),
+  },
+  (t) => [
+    // The balance query: sum(quantity) by location and item.
+    index("stock_movements_balance_idx").on(t.organizationId, t.stockLocationId, t.priceBookItemId),
+    index("stock_movements_item_idx").on(t.organizationId, t.priceBookItemId, t.createdAt),
+    index("stock_movements_visit_part_idx").on(t.visitPartId),
   ],
 );
 
@@ -889,6 +1019,13 @@ export const salesOrders = pgTable(
     notes: text("notes").notNull().default(""),
     approvedByUserId: uuid("approved_by_user_id").references(() => users.id, { onDelete: "set null" }),
     approvedAt: timestamp("approved_at", { withTimezone: true }),
+    /**
+     * The invoice this job was billed on, once it has been. One invoice can
+     * carry several of these — a property manager with a dozen sites gets one
+     * bill, not a dozen — which is why the pointer is on this side.
+     */
+    // Composite FK: (organization_id, invoice_id) -> invoices, ON DELETE SET NULL (invoice_id).
+    invoiceId: uuid("invoice_id").references(() => invoices.id, { onDelete: "set null" }),
     createdAt: createdAt(),
   },
   (t) => [
@@ -961,6 +1098,56 @@ export const salesOrderLines = pgTable(
  * Separate from visit_notes, which are a record of what happened on one trip
  * and belong to the job's history. This is the conversation about it.
  */
+/**
+ * What the customer is asked to pay, and whether they have.
+ *
+ * An invoice has no lines of its own. It points at the sales orders it covers
+ * and those hold the lines, because a sales order is already the priced record
+ * of one job and is frozen the moment it is invoiced — `editable()` in the
+ * sales order actions excludes it, and refreshSalesOrder bails on anything that
+ * is not a draft. Copying the lines across would duplicate them and leave two
+ * records that could drift; referencing them means the document cannot change
+ * under the customer by construction.
+ *
+ * The customer's name is copied rather than only joined. An invoice is a
+ * financial record that outlives the row it was addressed to, and "some
+ * customer, once" is no use when the payment is being chased a year later.
+ */
+export const invoices = pgTable(
+  "invoices",
+  {
+    id: uuid("id").primaryKey().defaultRandom(),
+    organizationId: uuid("organization_id").notNull().references(() => organizations.id, { onDelete: "cascade" }),
+    // "INV-1042", allocated from organizations.invoice_seq in the same transaction.
+    number: text("number").notNull(),
+    // Composite FK: (organization_id, customer_id) -> customers, ON DELETE SET NULL (customer_id).
+    customerId: uuid("customer_id").references(() => customers.id, { onDelete: "set null" }),
+    /** Copied when the invoice is raised, so it survives the customer record. */
+    customerName: text("customer_name").notNull(),
+    status: invoiceStatus("status").notNull().default("draft"),
+    terms: invoiceTerms("terms").notNull().default("net_30"),
+    /** Set when it is issued; null while it is still being put together. */
+    issuedOn: day("issued_on"),
+    /** Derived from issuedOn and terms at issue, then left alone. */
+    dueOn: day("due_on"),
+    sentAt: timestamp("sent_at", { withTimezone: true }),
+    sentToEmail: text("sent_to_email").notNull().default(""),
+    paidAt: timestamp("paid_at", { withTimezone: true }),
+    /** Cheque number, transfer reference, whatever the payment arrived as. */
+    paymentReference: text("payment_reference").notNull().default(""),
+    notes: text("notes").notNull().default(""),
+    createdByUserId: uuid("created_by_user_id").references(() => users.id, { onDelete: "set null" }),
+    createdAt: createdAt(),
+  },
+  (t) => [
+    // Target for the composite (organization_id, id) foreign keys. See customers.
+    unique("invoices_org_id_uq").on(t.organizationId, t.id),
+    uniqueIndex("invoices_org_number_uq").on(t.organizationId, t.number),
+    index("invoices_org_status_idx").on(t.organizationId, t.status),
+    index("invoices_customer_idx").on(t.customerId),
+  ],
+);
+
 export const workOrderComments = pgTable(
   "work_order_comments",
   {
@@ -999,6 +1186,8 @@ export type DeficiencySeverity = (typeof deficiencySeverity.enumValues)[number];
 export type DeficiencyStatus = (typeof deficiencyStatus.enumValues)[number];
 export type QuoteStatus = (typeof quoteStatus.enumValues)[number];
 export type SalesOrderStatus = (typeof salesOrderStatus.enumValues)[number];
+export type InvoiceStatus = (typeof invoiceStatus.enumValues)[number];
+export type InvoiceTerms = (typeof invoiceTerms.enumValues)[number];
 export type SalesOrderLineSource = (typeof salesOrderLineSource.enumValues)[number];
 export type TimeEntryKind = (typeof timeEntryKind.enumValues)[number];
 export type NoteVisibility = (typeof noteVisibility.enumValues)[number];
@@ -1008,3 +1197,5 @@ export type VisitStatus = (typeof visitStatus.enumValues)[number];
 export type VisitOutcome = (typeof visitOutcome.enumValues)[number];
 export type VisitHoldReason = (typeof visitHoldReason.enumValues)[number];
 export type LineKind = (typeof lineKind.enumValues)[number];
+export type StockLocationKind = (typeof stockLocationKind.enumValues)[number];
+export type StockMoveReason = (typeof stockMoveReason.enumValues)[number];

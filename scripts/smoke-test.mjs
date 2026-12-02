@@ -16,6 +16,8 @@ mkdirSync(SHOTS, { recursive: true });
 
 const run = Date.now().toString(36);
 let quoteUrl = "";
+let invoiceUrl = "";
+let fieldJobUrl = "";
 let standaloneQuoteUrl = "";
 const owner = { email: `owner-${run}@example.com`, password: "smoke-test-pass-1" };
 const results = [];
@@ -1549,6 +1551,315 @@ await step("a signed-out visitor can still fetch the manifest", async () => {
   const ok = res.ok();
   await fresh.close();
   if (!ok) throw new Error(`manifest returned ${res.status()} when signed out`);
+});
+
+await step("a price book part can be marked as something you keep stock of", async () => {
+  await signInAsOwner();
+  await page.goto(`${BASE}/price-book`);
+  await page.locator("tr", { hasText: "Fryer thermostat" }).first().getByRole("link", { name: "Edit" }).click();
+  await page.waitForURL(/\/price-book\/[0-9a-f-]{36}\/edit$/);
+  // Part number and cost only appear for a part: a balance against an hour of
+  // labour is meaningless, so the fields follow the type.
+  await page.getByLabel("Part number").fill("FT-900");
+  await page.getByLabel("Cost ($)").fill("45");
+  await page.getByLabel("Keep stock of this").check();
+  await page.getByRole("button", { name: "Save changes" }).click();
+  await expectText("Saved “Fryer thermostat”");
+});
+
+await step("editing a price keeps the item rather than replacing it", async () => {
+  // Before stock existed the only way to fix a price was delete-and-re-add,
+  // which nulled the reference on every job line that had used it.
+  await page.goto(`${BASE}/price-book`);
+  const row = page.locator("tr", { hasText: "Fryer thermostat" }).first();
+  await row.getByText("Stocked").waitFor({ state: "visible" });
+  await expectText("FT-900");
+});
+
+await step("a stocked part is on the inventory list before any of it exists", async () => {
+  // The regression that mattered: the list used to be built from the movement
+  // ledger, so a part with no stock yet had no row, no link, and therefore no
+  // way to ever receive its first one. Reaching it needed a typed URL.
+  await page.getByRole("link", { name: "Inventory", exact: true }).click();
+  await page.waitForURL(/\/inventory$/);
+  const row = page.locator("tr", { hasText: "Fryer thermostat" }).first();
+  await row.waitFor({ state: "visible" });
+  await row.getByText("0", { exact: true }).first().waitFor({ state: "visible" });
+});
+
+await step("a warehouse and a van can be set up", async () => {
+  await page.getByRole("link", { name: "Vans & warehouses" }).click();
+  await page.waitForURL(/\/inventory\/locations$/);
+
+  await page.getByLabel("Name", { exact: true }).fill("Main store");
+  await page.getByLabel("Kind").selectOption("warehouse");
+  await page.getByRole("button", { name: "Add", exact: true }).click();
+  await expectText("Saved “Main store”");
+
+  await page.getByLabel("Name", { exact: true }).fill("Zed's van");
+  await page.getByLabel("Kind").selectOption("van");
+  await page.getByLabel("Whose van").selectOption({ label: "Zed Tester" });
+  await page.getByRole("button", { name: "Add", exact: true }).click();
+  await expectText("Saved “Zed's van”");
+  await expectText("Zed Tester");
+});
+
+await step("a warehouse opens on its own page and takes stock", async () => {
+  await page.getByRole("link", { name: "Main store" }).click();
+  await page.waitForURL(/\/inventory\/locations\/[0-9a-f-]{36}$/);
+  await expectText("Add stock to Main store");
+  await page.getByLabel("Part", { exact: true }).selectOption({ label: "Fryer thermostat (FT-900)" });
+  await page.getByLabel("How many received").fill("10");
+  await page.getByRole("button", { name: "Add stock" }).click();
+  await expectText("Stock added.");
+  await page.locator("tr", { hasText: "Fryer thermostat" }).first().getByText("10", { exact: true }).waitFor({ state: "visible" });
+});
+
+await step("stock moves from the warehouse onto the van", async () => {
+  await page.getByLabel("Part to move").selectOption({ label: "Fryer thermostat (FT-900)" });
+  await page.getByLabel("Send to").selectOption({ label: "Zed's van" });
+  await page.getByLabel("How many to move").fill("4");
+  await page.getByRole("button", { name: "Transfer" }).click();
+  await expectText("Stock moved.");
+  await page.locator("tr", { hasText: "Fryer thermostat" }).first().getByText("6", { exact: true }).waitFor({ state: "visible" });
+});
+
+await step("the van shows what was sent to it", async () => {
+  await page.getByRole("link", { name: "Vans & warehouses" }).click();
+  await page.getByRole("link", { name: "Zed's van" }).click();
+  await page.waitForURL(/\/inventory\/locations\/[0-9a-f-]{36}$/);
+  await page.locator("tr", { hasText: "Fryer thermostat" }).first().getByText("4", { exact: true }).waitFor({ state: "visible" });
+  await shot("inventory-van");
+});
+
+await step("the part opens from the inventory list, showing both places", async () => {
+  // Ten went in and ten are still somewhere: a transfer moves stock without
+  // inventing or losing any.
+  await page.getByRole("link", { name: "Inventory", exact: true }).click();
+  await page.waitForURL(/\/inventory$/);
+  await page.getByRole("link", { name: "Fryer thermostat" }).first().click();
+  await page.waitForURL(/\/inventory\/[0-9a-f-]{36}$/);
+  await page.locator("tr", { hasText: "Main store" }).first().getByText("6", { exact: true }).waitFor({ state: "visible" });
+  await page.locator("tr", { hasText: "Zed's van" }).first().getByText("4", { exact: true }).waitFor({ state: "visible" });
+  await shot("inventory-item");
+});
+
+await step("a part logged on a job comes off that technician's van", async () => {
+  // The whole feature, end to end: the technician records what they fitted and
+  // the van count falls without anybody entering it twice.
+  const itemId = page.url().match(/\/inventory\/([0-9a-f-]{36})$/)[1];
+  await context.clearCookies();
+  await page.goto(`${BASE}/login`);
+  await page.getByLabel("Work email").fill(`tech-${run}@example.com`);
+  await page.getByLabel("Password").fill(techPassword);
+  await page.getByRole("button", { name: "Sign in" }).click();
+  await page.waitForURL(/\/field$/);
+
+  const { body } = await syncOne({
+    type: "part.add",
+    visitId: completedVisitId,
+    payload: { clientId: crypto.randomUUID(), description: "Fryer thermostat", quantity: 1, kind: "part", priceBookItemId: itemId },
+  });
+  if (body?.results?.[0]?.status !== "applied") {
+    throw new Error(`part.add came back ${JSON.stringify(body?.results?.[0])}`);
+  }
+
+  await signInAsOwner();
+  await page.getByRole("link", { name: "Inventory", exact: true }).click();
+  await page.getByRole("link", { name: "Fryer thermostat" }).first().click();
+  await page.locator("tr", { hasText: "Zed's van" }).first().getByText("3", { exact: true }).waitFor({ state: "visible" });
+  await expectText("Used on a job");
+});
+
+await step("a replayed part.add does not take a second one off the van", async () => {
+  // The sync ledger replays a mutation whose response was lost. The movement
+  // is written only when the visit_parts insert actually inserted, so a replay
+  // returns the original result and moves no stock.
+  const itemId = page.url().match(/\/inventory\/([0-9a-f-]{36})$/)[1];
+  const clientId = crypto.randomUUID();
+  const mutationId = crypto.randomUUID();
+  await context.clearCookies();
+  await page.goto(`${BASE}/login`);
+  await page.getByLabel("Work email").fill(`tech-${run}@example.com`);
+  await page.getByLabel("Password").fill(techPassword);
+  await page.getByRole("button", { name: "Sign in" }).click();
+  await page.waitForURL(/\/field$/);
+
+  const payload = { clientId, description: "Fryer thermostat", quantity: 1, kind: "part", priceBookItemId: itemId };
+  const first = await syncOne({ id: mutationId, type: "part.add", visitId: completedVisitId, payload });
+  const again = await syncOne({ id: mutationId, type: "part.add", visitId: completedVisitId, payload });
+  if (first.body?.results?.[0]?.status !== "applied") throw new Error("the first part.add was not applied");
+  if (again.body?.results?.[0]?.status !== "replayed") {
+    throw new Error(`the repeat came back ${JSON.stringify(again.body?.results?.[0])}`);
+  }
+
+  await signInAsOwner();
+  await page.getByRole("link", { name: "Inventory", exact: true }).click();
+  await page.getByRole("link", { name: "Fryer thermostat" }).first().click();
+  // Two apiece would leave 1. One movement means 2.
+  await page.locator("tr", { hasText: "Zed's van" }).first().getByText("2", { exact: true }).waitFor({ state: "visible" });
+});
+
+await step("a van can be renamed from its own page", async () => {
+  // The update branch of saveStockLocation had no caller at all: once created,
+  // a van could not be renamed, reassigned or corrected.
+  await page.getByRole("link", { name: "Inventory", exact: true }).click();
+  await page.getByRole("link", { name: "Vans & warehouses" }).click();
+  await page.getByRole("link", { name: "Zed's van" }).click();
+  // Wait for the detail page before touching a field: the list page behind it
+  // also has a "Name" input, in its Add a place card.
+  await page.waitForURL(/\/inventory\/locations\/[0-9a-f-]{36}$/);
+  await page.getByLabel("Name", { exact: true }).fill("Zed's van 2");
+  await page.getByRole("button", { name: "Save", exact: true }).click();
+  await expectText("Saved “Zed's van 2”");
+});
+
+await step("finished work shows up as waiting to be billed", async () => {
+  await signInAsOwner();
+  await page.getByRole("link", { name: "Invoices", exact: true }).click();
+  await page.waitForURL(/\/invoices$/);
+  await expectText("ready to charge and not on an invoice yet");
+});
+
+await step("an invoice is raised from the finished jobs", async () => {
+  await page.getByRole("link", { name: "Raise an invoice" }).click();
+  await page.waitForURL(/\/invoices\/new$/);
+  await page.getByLabel("Payment terms").selectOption("net_30");
+  await page.getByRole("button", { name: "Raise invoice" }).click();
+  await page.waitForURL(/\/invoices\/[0-9a-f-]{36}$/);
+  await expectText("Draft");
+  // The job it covers is named on it, so the customer can see what they are
+  // being charged for rather than a bare total.
+  await page.getByText(/WO-\d+ — /).first().waitFor({ state: "visible" });
+});
+
+await step("voiding an invoice puts the work back on the pile", async () => {
+  // The number is kept on purpose; the jobs are released so they can be
+  // billed properly on another one.
+  await page.getByRole("button", { name: "Void" }).click();
+  await expectText("went back to waiting to be billed");
+  await page.getByRole("link", { name: "All invoices" }).click();
+  await page.waitForURL(/\/invoices$/);
+  await expectText("ready to charge and not on an invoice yet");
+});
+
+await step("an invoice carries terms, a due date and the work it covers", async () => {
+  await page.getByRole("link", { name: "Raise an invoice" }).click();
+  await page.getByLabel("Payment terms").selectOption("net_30");
+  await page.getByRole("button", { name: "Raise invoice" }).click();
+  await page.waitForURL(/\/invoices\/[0-9a-f-]{36}$/);
+  invoiceUrl = page.url();
+
+  const body = await page.locator("#quote-body").inputValue();
+  for (const expected of ["Total due: $", "Net 30 — payment is due by", "WO-"]) {
+    if (!body.includes(expected)) throw new Error(`invoice email is missing ${JSON.stringify(expected)}`);
+  }
+  if (/<[a-z/]/i.test(body)) throw new Error("invoice email contains markup");
+  const subject = await page.locator("#quote-subject").inputValue();
+  if (!/^Invoice INV-\d+ - /.test(subject)) throw new Error(`unexpected subject: ${subject}`);
+  await shot("invoice");
+});
+
+await step("marking it sent moves it to awaiting payment", async () => {
+  await page.getByLabel("Sent to").fill("accounts@riverside.example");
+  await page.getByRole("button", { name: "Mark as sent" }).click();
+  await expectText("Awaiting payment");
+  await expectText("accounts@riverside.example");
+});
+
+await step("a sent invoice cannot be re-raised from the same work", async () => {
+  // The jobs on it are invoiced and frozen, so they must not appear as
+  // billable again — that is how a customer gets billed twice.
+  await page.getByRole("link", { name: "All invoices" }).click();
+  if (await page.getByText("ready to charge and not on an invoice yet").count()) {
+    throw new Error("an invoiced job is still being offered as billable");
+  }
+});
+
+await step("payment is recorded against the invoice", async () => {
+  await page.goto(invoiceUrl);
+  await page.getByLabel("Reference").fill("Cheque 1182");
+  await page.getByRole("button", { name: "Mark paid" }).click();
+  await expectText("Paid");
+  await expectText("Cheque 1182");
+});
+
+await step("the job it billed is frozen and says so", async () => {
+  await page.getByRole("link", { name: /^SO-/ }).first().click();
+  await page.waitForURL(/\/sales-orders\/[0-9a-f-]{36}$/);
+  await expectText("That is why nothing on this job can be changed any more");
+  if (await page.getByRole("button", { name: "Add line" }).count()) {
+    throw new Error("an invoiced sales order still offers an Add line form");
+  }
+});
+
+await step("a technician can see all the equipment at the site, grouped by type", async () => {
+  await context.clearCookies();
+  await page.goto(`${BASE}/login`);
+  await page.getByLabel("Work email").fill(`tech-${run}@example.com`);
+  await page.getByLabel("Password").fill(techPassword);
+  await page.getByRole("button", { name: "Sign in" }).click();
+  await page.waitForURL(/\/field$/);
+  await page.locator('a[href^="/field/jobs/"]').first().click();
+  await page.waitForURL(/\/field\/jobs\/[0-9a-f-]{36}$/);
+  fieldJobUrl = page.url();
+
+  await page.getByRole("link", { name: "All equipment here" }).click();
+  await page.waitForURL(/\/field\/sites\/[0-9a-f-]{36}/);
+  // The register is grouped by equipment type, which is how somebody standing
+  // in a plant room looks for a machine.
+  await page.getByText(/piece(s)? of equipment on the register here/).waitFor({ state: "visible" });
+});
+
+await step("a technician can open one machine and see what is written up against it", async () => {
+  await page.locator('a[href^="/field/assets/"]').first().click();
+  await page.waitForURL(/\/field\/assets\/[0-9a-f-]{36}/);
+  await expectText("Written up");
+});
+
+await step("a technician can write up a machine that is not the one on the job", async () => {
+  // "While I was there, the other unit is going too." It still records which
+  // visit it was seen on.
+  await page.getByRole("button", { name: "Write up a problem with this" }).click();
+  await page.getByLabel("What is wrong").fill("Noticed in passing: door gasket perished");
+  await page.getByLabel("How bad").selectOption("worn");
+  await page.getByRole("button", { name: "Write it up" }).click();
+  await expectText("door gasket perished");
+  await page.reload();
+  await expectText("door gasket perished");
+});
+
+await step("a technician can register equipment that was never on the books", async () => {
+  await page.goto(fieldJobUrl);
+  await page.getByRole("button", { name: /Change equipment|Pick the equipment/ }).click();
+  await page.getByRole("button", { name: "Not on this list" }).click();
+  await page.getByLabel("Equipment name").fill(`Found unit ${run}`);
+  await page.getByLabel("Serial").fill("NP-55512");
+  await page.getByRole("button", { name: "Add and put the job on it" }).click();
+  // Added at this site, and the job moved onto it in the same tap.
+  await expectText(`Found unit ${run}`);
+  await expectText("NP-55512");
+});
+
+await step("a technician can move the job onto a different machine", async () => {
+  await page.getByRole("button", { name: "Change equipment" }).click();
+  const other = page.locator("button", { hasText: /Walk-in|Fryer|Cooler|Freezer|Condenser/ }).first();
+  if (await other.count()) {
+    const label = (await other.innerText()).split("\n")[0].trim();
+    await other.click();
+    await expectText(label);
+    // And it stuck: this is a write to the work order, not local state.
+    await page.reload();
+    await expectText(label);
+  } else {
+    throw new Error("no other equipment at the site to move the job onto");
+  }
+});
+
+await step("the office sees the equipment the technician registered", async () => {
+  await signInAsOwner();
+  await page.goto(`${BASE}/assets`);
+  await expectText(`Found unit ${run}`);
 });
 
 await step("mobile layout", async () => {

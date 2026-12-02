@@ -3,11 +3,11 @@
 import { useState } from "react";
 
 /**
- * The quote, ready to send from your own email.
+ * A quote or an invoice, ready to send from your own email.
  *
- * This app does not send the mail. That is deliberate: the customer's approval
- * comes back as a reply, and a reply has to land in a mailbox somebody reads,
- * not in a no-reply address belonging to a web app. Sending it yourself also
+ * This app does not send the mail. That is deliberate: the reply — an approval,
+ * or a question about a charge — has to land in a mailbox somebody reads, not
+ * in a no-reply address belonging to a web app. Sending it yourself also
  * means it goes from your own domain, with your signature, and nothing silently
  * stops working when an API key expires.
  *

@@ -82,6 +82,26 @@ export default async function SalesOrderPage(props: PageProps<"/sales-orders/[id
         }
       />
 
+      {order.invoiceId && (
+        <div className="mb-4 rounded-md bg-ok-pale px-3 py-2 text-sm text-ok">
+          Billed on{" "}
+          <Link href={`/invoices/${order.invoiceId}`} className="link">
+            its invoice
+          </Link>
+          . That is why nothing on this job can be changed any more.
+        </div>
+      )}
+
+      {order.status === "ready" && !order.invoiceId && can(ctx, "manager") && (
+        <div className="mb-4 rounded-md bg-brand-pale px-3 py-2 text-sm text-brand-deep">
+          Ready to charge.{" "}
+          <Link href={`/invoices/new?customer=${order.customerId ?? ""}`} className="link">
+            Put it on an invoice
+          </Link>
+          , on its own or with this customer&apos;s other finished jobs.
+        </div>
+      )}
+
       {over && (
         <div className="mb-4 rounded-md bg-bad-pale px-3 py-2 text-sm text-bad">
           This is {formatMoney(totals.totalCents - (order.nteCents ?? 0))} over the{" "}

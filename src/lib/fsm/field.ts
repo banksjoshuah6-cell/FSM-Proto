@@ -1,8 +1,9 @@
 import "server-only";
-import { and, asc, desc, eq, isNull, lte, ne, type SQLWrapper } from "drizzle-orm";
+import { and, asc, desc, eq, inArray, isNull, lte, ne, type SQLWrapper } from "drizzle-orm";
 import { schema, type Db } from "@/db";
 import type { ProposedPart } from "@/lib/domain/deficiency-parts";
 import type { VisitOutcome, VisitStatus, WorkOrderPriority } from "@/db/schema";
+import { OPEN_DEFICIENCY_STATUSES } from "@/lib/domain/pricing";
 
 // What a technician's phone needs. Deliberately a small, flat, serialisable
 // shape rather than the board's: this is the payload the app caches and later
@@ -24,6 +25,7 @@ const {
   visitSignoffs,
   deficiencies,
   priceBookItems,
+  users,
 } = schema;
 
 export interface FieldVisit {
@@ -51,6 +53,7 @@ export interface FieldVisit {
   nteCents: number | null;
 
   customerName: string | null;
+  locationId: string | null;
   siteName: string | null;
   siteAddress: string | null;
   siteContactName: string | null;
@@ -105,6 +108,7 @@ const visitSelection = {
   poNumber: workOrders.poNumber,
   nteCents: workOrders.nteCents,
   customerName: customers.name,
+  locationId: workOrders.locationId,
   siteName: locations.name,
   siteAddress: locations.address,
   siteContactName: locations.contactName,
@@ -139,6 +143,114 @@ function fieldVisitQuery(db: Db, orgId: string, ...conditions: (SQLWrapper | und
     .leftJoin(assets, eq(assets.id, workOrders.assetId))
     .leftJoin(trades, eq(trades.id, workOrders.tradeId))
     .where(and(eq(visits.organizationId, orgId), ...conditions));
+}
+
+export interface SiteAsset {
+  id: string;
+  name: string;
+  category: string;
+  manufacturer: string;
+  model: string;
+  serial: string;
+  /** Write-ups still waiting on somebody, which is what a technician needs to see. */
+  openDeficiencies: number;
+}
+
+/**
+ * Everything standing at one site.
+ *
+ * Org-scoped, like every query here. Not narrowed to sites the technician has
+ * a visit at: the field app already hands every technician the whole price
+ * book, and a technician who can see a site's equipment is staff standing in
+ * the building. The tenancy boundary is the one that matters.
+ */
+export async function listSiteEquipment(db: Db, orgId: string, locationId: string): Promise<SiteAsset[]> {
+  const rows = await db
+    .select({
+      id: assets.id,
+      name: assets.name,
+      category: assets.category,
+      manufacturer: assets.manufacturer,
+      model: assets.model,
+      serial: assets.serial,
+    })
+    .from(assets)
+    .where(and(eq(assets.organizationId, orgId), eq(assets.locationId, locationId), isNull(assets.archivedAt)))
+    .orderBy(asc(assets.category), asc(assets.name));
+
+  // One query for the whole site rather than one per machine: a kitchen has
+  // thirty pieces of equipment and this screen lists all of them.
+  const open = await db
+    .select({ assetId: deficiencies.assetId, status: deficiencies.status })
+    .from(deficiencies)
+    .where(and(eq(deficiencies.organizationId, orgId), inArray(deficiencies.status, OPEN_DEFICIENCY_STATUSES)));
+
+  const counts = new Map<string, number>();
+  for (const row of open) {
+    if (row.assetId) counts.set(row.assetId, (counts.get(row.assetId) ?? 0) + 1);
+  }
+  return rows.map((row) => ({ ...row, openDeficiencies: counts.get(row.id) ?? 0 }));
+}
+
+export interface FieldAssetDeficiency {
+  id: string;
+  title: string;
+  detail: string;
+  severity: string;
+  status: string;
+  reportedAt: Date;
+  reportedByName: string | null;
+}
+
+export interface FieldAsset {
+  id: string;
+  name: string;
+  category: string;
+  manufacturer: string;
+  model: string;
+  serial: string;
+  notes: string;
+  locationId: string | null;
+  siteName: string | null;
+  deficiencies: FieldAssetDeficiency[];
+}
+
+/** One machine: its nameplate, and everything written up against it. */
+export async function getFieldAsset(db: Db, orgId: string, assetId: string): Promise<FieldAsset | null> {
+  const [asset] = await db
+    .select({
+      id: assets.id,
+      name: assets.name,
+      category: assets.category,
+      manufacturer: assets.manufacturer,
+      model: assets.model,
+      serial: assets.serial,
+      notes: assets.notes,
+      locationId: assets.locationId,
+      siteName: locations.name,
+    })
+    .from(assets)
+    .leftJoin(locations, eq(locations.id, assets.locationId))
+    .where(and(eq(assets.organizationId, orgId), eq(assets.id, assetId)))
+    .limit(1);
+  if (!asset) return null;
+
+  const found = await db
+    .select({
+      id: deficiencies.id,
+      title: deficiencies.title,
+      detail: deficiencies.detail,
+      severity: deficiencies.severity,
+      status: deficiencies.status,
+      reportedAt: deficiencies.reportedAt,
+      reportedByName: users.name,
+    })
+    .from(deficiencies)
+    .leftJoin(users, eq(users.id, deficiencies.reportedByUserId))
+    .where(and(eq(deficiencies.organizationId, orgId), eq(deficiencies.assetId, assetId)))
+    .orderBy(desc(deficiencies.reportedAt));
+
+  return { ...asset, deficiencies: found };
 }
 
 /** Dates are sent as plain strings so the payload survives JSON unchanged. */
@@ -336,7 +448,14 @@ export async function recentAssetHistory(
   db: Db,
   orgId: string,
   assetId: string,
-  excludeVisitId: string,
+  /**
+   * The visit being looked at, left out of its own history. Null when there is
+   * no visit in context — on the equipment screen, where the technician is
+   * reading the machine's record rather than working a job on it. It has to be
+   * nullable rather than an empty string: the column is a uuid, and Postgres
+   * rejects `id <> ''` outright.
+   */
+  excludeVisitId: string | null,
   limit = 3,
 ) {
   return db
@@ -357,7 +476,7 @@ export async function recentAssetHistory(
         eq(visits.organizationId, orgId),
         eq(workOrders.assetId, assetId),
         eq(visits.status, "completed"),
-        ne(visits.id, excludeVisitId),
+        excludeVisitId ? ne(visits.id, excludeVisitId) : undefined,
       ),
     )
     .orderBy(desc(visits.completedAt))

@@ -26,6 +26,13 @@ const deficiencyFields = {
    */
   proposedParts: ProposedPartsSchema.optional(),
   estimatedLaborMinutes: z.number().int().min(0).max(MAX_ESTIMATED_LABOR_MINUTES).nullable().optional(),
+  /**
+   * The unit this is about, when it is not the one the job is on. A technician
+   * at a site notices the other condenser is going too, and that finding is
+   * worth more attached to the right machine than to whatever they happened to
+   * be called out for.
+   */
+  assetId: uuid.nullable().optional(),
 } as const;
 
 export const MUTATION_SCHEMAS = {
@@ -85,6 +92,35 @@ export const MUTATION_SCHEMAS = {
     clientId: uuid,
     body: z.string().trim().min(1).max(4000),
     visibility: z.enum(["internal", "customer"]).default("internal"),
+  }),
+  /**
+   * Puts the job on a different piece of equipment.
+   *
+   * Dispatch writes down what the caller said, and what the caller said is
+   * often "the cooler" when there are three. The technician is the first
+   * person to see which one it actually is, so they are the right person to
+   * correct it — and the correction matters, because warranty cover, service
+   * history and the price book's category all hang off the asset.
+   *
+   * null clears it, for a job that turns out not to be about one machine.
+   */
+  "visit.asset": z.object({ assetId: uuid.nullable() }),
+  /**
+   * Registers equipment that was never in the asset register.
+   *
+   * A technician standing in front of a nameplate is the cheapest and most
+   * accurate moment this information will ever be available. No clientId: the
+   * mutation ledger already applies a given mutation id exactly once, and
+   * nothing addresses an asset by a client key afterwards.
+   */
+  "asset.create": z.object({
+    name: z.string().trim().min(2).max(120),
+    category: z.string().trim().min(1).max(80),
+    manufacturer: z.string().trim().max(80).optional(),
+    model: z.string().trim().max(80).optional(),
+    serial: z.string().trim().max(80).optional(),
+    /** Put the job on it as well, which is almost always why it was added. */
+    attachToJob: z.boolean().optional(),
   }),
   /** Something wrong that is not being fixed on this trip. */
   "deficiency.add": z.object({ clientId: uuid, ...deficiencyFields }),

@@ -21,8 +21,9 @@ import {
   setQuoteStatus,
   updateQuoteLine,
 } from "../actions";
+import { SendPanel } from "@/components/send-panel";
 import { QuoteLineEditor } from "./quote-line-editor";
-import { SendPanel } from "./send-panel";
+
 
 export const metadata: Metadata = { title: "Quote · Brazely" };
 

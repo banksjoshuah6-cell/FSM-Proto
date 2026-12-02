@@ -15,9 +15,13 @@ function navFor(ctx: Ctx): NavItem[] {
     // order. The nav reads in that order.
     { href: "/quotes", label: "Quotes", icon: "file" },
     { href: "/sales-orders", label: "Sales Orders", icon: "dollar" },
+    // After sales orders: finished work becomes a bill, and the bill gets paid.
+    { href: "/invoices", label: "Invoices", icon: "file" },
     { href: "/customers", label: "Customers", icon: "building" },
     { href: "/assets", label: "Assets", icon: "boxes" },
     { href: "/price-book", label: "Price Book", icon: "tag" },
+    // Stock sits next to the price book: the same items, counted rather than priced.
+    { href: "/inventory", label: "Inventory", icon: "boxes" },
   ];
   if (can(ctx, "admin")) items.push({ href: "/import", label: "Import Data", icon: "upload" });
   items.push({ href: "/settings", label: "Settings", icon: "settings" });
