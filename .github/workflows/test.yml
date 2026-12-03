@@ -58,7 +58,17 @@ jobs:
 
       - run: npm ci
 
-      - run: npm run build
+      # Its own output as an annotation, for the same reason as the pre-flight
+      # below: a build that only ever ran on one Windows laptop will fail here
+      # first, and "exit code 1" is not a diagnosis.
+      - name: Build
+        run: |
+          set -o pipefail
+          if ! npm run build 2>&1 | tee build.log; then
+            report=$(grep -v '^npm ' build.log | awk '{printf "%s | ", $0}' | tail -c 1800)
+            echo "::error title=Production build::$report"
+            exit 1
+          fi
 
   # Everything above this point runs against PGlite, the embedded PostgreSQL the
   # app falls back to when DATABASE_URL is unset. Production is node-postgres
