@@ -5,6 +5,15 @@
 // Stop `npm run dev` first when using the built-in local database: only one
 // program can have it open at a time. (Signed-in admins can also use
 // Settings → Load sample data, which doesn't need the app stopped.)
+//
+// The npm script runs this with --conditions=react-server, which is not
+// decoration. The sample data reaches refreshSalesOrder, and every module in
+// the query layer opens with `import "server-only"` — a package whose default
+// export exists only to throw. Next resolves it through the react-server
+// condition to an empty file; plain Node has no such condition and gets the
+// throwing one. Asking for the condition is how a script says it is the
+// server, rather than each of those modules having to drop a guard that is
+// there for a reason.
 
 import { and, asc, eq } from "drizzle-orm";
 import { getDb, schema } from "../src/db";

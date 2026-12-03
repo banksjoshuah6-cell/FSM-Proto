@@ -59,6 +59,7 @@ Not yet: the technician app needs a connection. Every write goes straight to the
 | `npm run build` then `npm start` | Builds and runs the production version |
 | `npm run db:generate` | Creates a migration after you change `src/db/schema.ts` |
 | `npm run db:seed` | Creates the sample company. Stop the app first. |
+| `npm run db:user` | Creates a sign-in. `-- --email a@b.co --password '...' --role manager` |
 | `npm run db:preflight` | Lists rows that point at another company's data. Run before upgrading an existing database. |
 
 ## Going live

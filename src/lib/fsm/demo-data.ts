@@ -36,13 +36,32 @@ const TECHNICIANS = [
   { name: "K. Alvarez", phone: "512-555-0106", trades: ["Cooking"], start: 420, end: 1020, capacity: 480, active: false },
 ];
 
+/** A part off the van, named by its price book entry. */
+interface DemoPartUse {
+  item: string;
+  quantity: number;
+}
+
 interface DemoJob {
+  /**
+   * A stable handle, for the jobs that other sample data hangs off: a sales
+   * order and an invoice have to name a particular job, and a title is a
+   * caption rather than a key.
+   */
+  ref?: string;
   title: string;
   problem: string;
   priority: WorkOrderPriority;
   trade: string;
   /** Index into the seeded location list. */
   site: number;
+  /**
+   * Which machine, by its ref in the sample portfolio. The jobs without one
+   * take equipment round-robin, which is fine for a board full of today's
+   * work; the finished jobs behind the invoices name theirs, because the
+   * history on an asset is only worth reading if it is that asset's history.
+   */
+  asset?: string;
   po?: string;
   nte?: number;
   visits: {
@@ -54,8 +73,129 @@ interface DemoJob {
     status: VisitStatus;
     outcome?: VisitOutcome;
     workPerformed?: string;
+    /** What was fitted. Becomes the part lines, and the draw-down off the van. */
+    parts?: DemoPartUse[];
+    /** Minutes on the clock, which become the labour and travel lines. */
+    labor?: number;
+    travel?: number;
   }[];
 }
+
+/**
+ * Work that is already finished and paid for, or waiting to be.
+ *
+ * Separate from the list below only in that it is in the past: these go in
+ * first so their numbers come out lower, the way they would have if the jobs
+ * had really been raised in this order.
+ *
+ * Each carries the parts and the hours it took, because that is what a sales
+ * order is assembled from. Seeding an invoice with lines typed straight onto
+ * it would look right on the invoice and be a dead end everywhere else: no
+ * part off a van, no hours against a technician, nothing to drill into.
+ */
+const HISTORY: DemoJob[] = [
+  {
+    ref: "paid",
+    title: "Walk-in cooler compressor replacement",
+    problem: "Cooler at 52F. Compressor locked out on overload.",
+    priority: "emergency",
+    trade: "Refrigeration",
+    site: 0,
+    asset: "AST-1001",
+    po: "PO-87110",
+    visits: [
+      {
+        day: -38,
+        tech: "J. Rivera",
+        start: 420,
+        minutes: 300,
+        status: "completed",
+        outcome: "resolved",
+        workPerformed: "Replaced the compressor, recovered and recharged, ran it down to 36F before leaving.",
+        parts: [
+          { item: "Compressor", quantity: 1 },
+          { item: "Refrigerant recharge", quantity: 1 },
+        ],
+        labor: 240,
+        travel: 45,
+      },
+    ],
+  },
+  {
+    ref: "overdue",
+    title: "Rooftop unit blower motor replacement",
+    problem: "No airflow to the dining room. Motor seized.",
+    priority: "urgent",
+    trade: "HVAC",
+    site: 0,
+    asset: "AST-1002",
+    visits: [
+      {
+        day: -44,
+        tech: "T. Cole",
+        start: 480,
+        minutes: 210,
+        status: "completed",
+        outcome: "resolved",
+        workPerformed: "Fitted a new blower motor and run capacitor. Belt and bearings checked, both fine.",
+        parts: [
+          { item: "Blower motor", quantity: 1 },
+          { item: "Capacitor", quantity: 1 },
+        ],
+        labor: 165,
+        travel: 30,
+      },
+    ],
+  },
+  {
+    ref: "sent",
+    title: "Ice machine evaporator plate replacement",
+    problem: "Cloudy ice and low production. Plate scaled beyond cleaning.",
+    priority: "standard",
+    trade: "Refrigeration",
+    site: 2,
+    asset: "AST-1004",
+    visits: [
+      {
+        day: -9,
+        tech: "S. Nguyen",
+        start: 510,
+        minutes: 240,
+        status: "completed",
+        outcome: "resolved",
+        workPerformed: "Swapped the evaporator plate, sanitised the bin and ran two harvest cycles clear.",
+        parts: [{ item: "Evaporator plate", quantity: 1 }],
+        labor: 195,
+        travel: 30,
+      },
+    ],
+  },
+  {
+    ref: "ready",
+    title: "Walk-in cooler fan capacitor and door sweep",
+    problem: "Condenser fan not starting on the first call for cooling.",
+    priority: "standard",
+    trade: "Refrigeration",
+    // The same cooler as the compressor job six weeks earlier, so one machine
+    // has more than one line of history on it.
+    site: 0,
+    asset: "AST-1001",
+    visits: [
+      {
+        day: -4,
+        tech: "D. Brooks",
+        start: 360,
+        minutes: 150,
+        status: "completed",
+        outcome: "resolved",
+        workPerformed: "Replaced the fan capacitor and refitted the door sweep. Holding at -2F.",
+        parts: [{ item: "Capacitor", quantity: 1 }],
+        labor: 120,
+        travel: 25,
+      },
+    ],
+  },
+];
 
 const JOBS: DemoJob[] = [
   {
@@ -179,21 +319,45 @@ const JOBS: DemoJob[] = [
   },
 ];
 
+/** One row of the sample price book, as it came back from the insert. */
+export type PriceBookItem = typeof schema.priceBookItems.$inferSelect;
+
+/** A job the rest of the sample data needs to be able to find again. */
+export interface SeededJob {
+  workOrderId: string;
+  customerId: string | null;
+  locationId: string | null;
+  assetId: string | null;
+  visitIds: string[];
+  technicianId: string | null;
+}
+
+export interface SeededWork {
+  customerIds: string[];
+  tradeIds: Map<string, string>;
+  technicianIds: Map<string, string>;
+  /** Only the jobs that declared a ref. */
+  jobs: Map<string, SeededJob>;
+}
+
 /**
- * Seeds customers, trades, technicians, work orders, and visits.
+ * Seeds customers, trades, technicians, work orders, visits, and the parts and
+ * hours on the finished ones.
  *
  * Runs inside the sample-portfolio transaction and reuses its locations and
  * assets, so the field work points at the same equipment the financial side
- * already knows about.
+ * already knows about. Returns what it made, because the quotes, sales orders
+ * and invoices seeded after it have to hang off particular jobs.
  */
 export async function seedFieldServiceData(
   tx: Db,
   orgId: string,
   userId: string,
   locationIds: string[],
-  assetIds: string[],
+  assets: Map<string, string>,
+  priceBook: PriceBookItem[],
   today: string,
-): Promise<void> {
+): Promise<SeededWork> {
   // Three customers over the first four sites. The fifth is left without one on
   // purpose, so the in-house case stays visible and exercised.
   const customerIds: string[] = [];
@@ -213,7 +377,8 @@ export async function seedFieldServiceData(
       .returning({ id: schema.customers.id });
     if (row) customerIds.push(row.id);
   }
-  if (customerIds.length === 0) return;
+  const empty: SeededWork = { customerIds, tradeIds: new Map(), technicianIds: new Map(), jobs: new Map() };
+  if (customerIds.length === 0) return empty;
 
   const siteOwner = [0, 0, 1, 2]; // locations 0 and 1 share a customer
   for (let i = 0; i < siteOwner.length && i < locationIds.length; i++) {
@@ -275,8 +440,14 @@ export async function seedFieldServiceData(
 
   // Work order numbers come from the organization's counter, the same way a
   // real one does, so the sample data and anything created afterwards share one
-  // sequence and cannot collide.
-  for (const [index, job] of JOBS.entries()) {
+  // sequence and cannot collide. History first, so the finished jobs carry the
+  // lower numbers.
+  const roundRobin = [...assets.values()];
+  const byName = new Map(priceBook.map((item) => [item.name, item]));
+  const jobs = new Map<string, SeededJob>();
+  const allJobs = [...HISTORY, ...JOBS];
+
+  for (const [index, job] of allJobs.entries()) {
     const [org] = await tx
       .update(schema.organizations)
       .set({ workOrderSeq: sql`${schema.organizations.workOrderSeq} + 1` })
@@ -291,6 +462,8 @@ export async function seedFieldServiceData(
           .where(eq(schema.locations.id, locationId))
       : [{ customerId: null }];
 
+    const assetId = job.asset ? (assets.get(job.asset) ?? null) : (roundRobin[index % roundRobin.length] ?? null);
+
     const [workOrder] = await tx
       .insert(schema.workOrders)
       .values({
@@ -298,9 +471,7 @@ export async function seedFieldServiceData(
         number: formatWorkOrderNumber(org.seq),
         customerId: site?.customerId ?? null,
         locationId,
-        // Spread the sample equipment across the jobs so most have a nameplate
-        // for the technician to check against.
-        assetId: assetIds[index % assetIds.length] ?? null,
+        assetId,
         tradeId: tradeIds.get(job.trade) ?? null,
         title: job.title,
         reportedProblem: `${job.problem} (sample data)`,
@@ -317,25 +488,82 @@ export async function seedFieldServiceData(
       })
       .returning({ id: schema.workOrders.id });
 
+    const visitIds: string[] = [];
+    let firstTechnicianId: string | null = null;
+
     for (const [seq, v] of job.visits.entries()) {
       const technicianId = v.tech ? (technicianIds.get(v.tech) ?? null) : null;
       const scheduled = v.day !== undefined && technicianId !== null;
-      await tx.insert(schema.visits).values({
-        organizationId: orgId,
-        workOrderId: workOrder.id,
-        technicianId: scheduled ? technicianId : null,
-        seq: seq + 1,
-        status: v.status,
-        scheduledDate: scheduled ? addDays(today, v.day as number) : null,
-        startMinute: scheduled ? (v.start ?? 480) : null,
-        durationMinutes: v.minutes ?? 120,
-        outcome: v.outcome ?? null,
-        workPerformed: v.workPerformed ?? "",
-        arrivedAt: v.status === "on_site" || v.status === "completed" ? new Date(`${today}T14:00:00`) : null,
-        completedAt: v.status === "completed" ? new Date(`${today}T15:30:00`) : null,
-        assignedByUserId: scheduled ? userId : null,
-        assignedAt: scheduled ? new Date() : null,
-      });
+      // The day the trip actually happened, not today. A visit finished six
+      // weeks ago whose completedAt said this afternoon made the history on
+      // every asset read as though all of it happened at once.
+      const on = scheduled ? addDays(today, v.day as number) : today;
+      const at = (minute: number) =>
+        new Date(`${on}T${String(Math.floor(minute / 60)).padStart(2, "0")}:${String(minute % 60).padStart(2, "0")}:00`);
+      const startMinute = scheduled ? (v.start ?? 480) : 480;
+
+      const [visit] = await tx
+        .insert(schema.visits)
+        .values({
+          organizationId: orgId,
+          workOrderId: workOrder.id,
+          technicianId: scheduled ? technicianId : null,
+          seq: seq + 1,
+          status: v.status,
+          scheduledDate: scheduled ? on : null,
+          startMinute: scheduled ? startMinute : null,
+          durationMinutes: v.minutes ?? 120,
+          outcome: v.outcome ?? null,
+          workPerformed: v.workPerformed ?? "",
+          arrivedAt: v.status === "on_site" || v.status === "completed" ? at(startMinute) : null,
+          completedAt: v.status === "completed" ? at(startMinute + (v.minutes ?? 120)) : null,
+          assignedByUserId: scheduled ? userId : null,
+          assignedAt: scheduled ? new Date() : null,
+        })
+        .returning({ id: schema.visits.id });
+      visitIds.push(visit.id);
+      if (firstTechnicianId === null) firstTechnicianId = technicianId;
+
+      // Parts fitted and hours worked. Priced off the book: cost is what it
+      // cost, the low end of the range is what it is charged at.
+      for (const use of v.parts ?? []) {
+        const item = byName.get(use.item);
+        if (!item) continue;
+        await tx.insert(schema.visitParts).values({
+          organizationId: orgId,
+          visitId: visit.id,
+          priceBookItemId: item.id,
+          description: item.name,
+          kind: "part",
+          quantity: use.quantity,
+          unitCostCents: item.unitCostCents,
+          unitPriceCents: item.lowCents,
+          source: "price_book",
+          clientId: crypto.randomUUID(),
+          createdByUserId: userId,
+          createdAt: at(startMinute + 30),
+        });
+      }
+
+      if (technicianId) {
+        const clocks: { kind: "travel" | "labor"; minutes: number; from: number }[] = [];
+        if (v.travel) clocks.push({ kind: "travel", minutes: v.travel, from: startMinute - v.travel });
+        if (v.labor) clocks.push({ kind: "labor", minutes: v.labor, from: startMinute });
+        for (const clock of clocks) {
+          await tx.insert(schema.timeEntries).values({
+            organizationId: orgId,
+            visitId: visit.id,
+            technicianId,
+            kind: clock.kind,
+            startedAt: at(clock.from),
+            endedAt: at(clock.from + clock.minutes),
+            minutes: clock.minutes,
+            billable: true,
+            clientId: crypto.randomUUID(),
+            createdAt: at(clock.from + clock.minutes),
+          });
+        }
+      }
     }
 
     // The stored status is a roll-up of the visits, never set by hand.
@@ -347,5 +575,18 @@ export async function seedFieldServiceData(
       .update(schema.workOrders)
       .set({ status: rollUpWorkOrderStatus(rows) })
       .where(eq(schema.workOrders.id, workOrder.id));
+
+    if (job.ref) {
+      jobs.set(job.ref, {
+        workOrderId: workOrder.id,
+        customerId: site?.customerId ?? null,
+        locationId,
+        assetId,
+        visitIds,
+        technicianId: firstTechnicianId,
+      });
+    }
   }
+
+  return { customerIds, tradeIds, technicianIds, jobs };
 }

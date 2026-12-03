@@ -12,7 +12,8 @@
     "test:e2e": "node scripts/smoke-test.mjs",
     "verify": "node scripts/verify.mjs",
     "db:generate": "drizzle-kit generate",
-    "db:seed": "tsx scripts/seed.ts",
+    "db:seed": "tsx --conditions=react-server scripts/seed.ts",
+    "db:user": "tsx --conditions=react-server scripts/create-user.ts",
     "db:preflight": "tsx scripts/preflight-cross-org.ts"
   },
   "dependencies": {

@@ -2,7 +2,8 @@ import { and, eq } from "drizzle-orm";
 import { schema, type Db } from "../db";
 import { addDays, daysBetween } from "./domain/dates";
 import type { PriceBookEntry } from "./domain/pricebook";
-import { seedFieldServiceData } from "./fsm/demo-data";
+import { seedCommerceData } from "./fsm/demo-commerce";
+import { seedFieldServiceData, type PriceBookItem } from "./fsm/demo-data";
 
 // A sample multi-location restaurant portfolio for demos and training. Dates
 // are written relative to 2026-09-12 and shifted so the data always looks
@@ -155,17 +156,27 @@ const ASSETS: DemoAsset[] = [
   },
 ];
 
-type DemoPrice = Omit<PriceBookEntry, "id" | "lowCents" | "highCents"> & { low: number; high: number; notes?: string };
+type DemoPrice = Omit<PriceBookEntry, "id" | "lowCents" | "highCents"> & {
+  low: number;
+  high: number;
+  notes?: string;
+  /** The manufacturer's number. What gets ordered, and what the shelf is labelled with. */
+  sku?: string;
+  /** What it costs to buy, in dollars. The low/high pair is what you charge. */
+  cost?: number;
+  /** Whether stock of it is held. Labour and travel never are. */
+  stocked?: boolean;
+};
 
 const PRICE_BOOK: DemoPrice[] = [
-  { name: "Blower motor", kind: "part", category: "HVAC", unit: "each", keywords: "fan motor", low: 1000, high: 1300 },
-  { name: "Capacitor", kind: "part", category: null, unit: "each", keywords: "", low: 80, high: 120 },
-  { name: "Igniter assembly", kind: "part", category: null, unit: "each", keywords: "igniter", low: 120, high: 160 },
-  { name: "Burner assembly", kind: "part", category: "Cooking", unit: "each", keywords: "burner", low: 140, high: 190 },
-  { name: "Evaporator plate", kind: "part", category: "Ice Machine", unit: "each", keywords: "", low: 650, high: 850 },
-  { name: "Refrigerant recharge", kind: "part", category: null, unit: "each", keywords: "", low: 150, high: 220 },
+  { name: "Blower motor", kind: "part", category: "HVAC", unit: "each", keywords: "fan motor", low: 1000, high: 1300, sku: "BM-4820", cost: 640, stocked: true },
+  { name: "Capacitor", kind: "part", category: null, unit: "each", keywords: "", low: 80, high: 120, sku: "CAP-45-5", cost: 42, stocked: true },
+  { name: "Igniter assembly", kind: "part", category: null, unit: "each", keywords: "igniter", low: 120, high: 160, sku: "IGN-2210", cost: 68, stocked: true },
+  { name: "Burner assembly", kind: "part", category: "Cooking", unit: "each", keywords: "burner", low: 140, high: 190, sku: "BRN-636", cost: 86, stocked: true },
+  { name: "Evaporator plate", kind: "part", category: "Ice Machine", unit: "each", keywords: "", low: 650, high: 850, sku: "EVP-0620", cost: 420, stocked: true },
+  { name: "Refrigerant recharge", kind: "part", category: null, unit: "each", keywords: "", low: 150, high: 220, cost: 95 },
   { name: "Refrigerant + line set", kind: "part", category: null, unit: "each", keywords: "line set", low: 280, high: 380 },
-  { name: "Compressor", kind: "part", category: "Refrigeration", unit: "each", keywords: "", low: 1800, high: 2200 },
+  { name: "Compressor", kind: "part", category: "Refrigeration", unit: "each", keywords: "", low: 1800, high: 2200, sku: "CMP-R404-2T", cost: 1180, stocked: true },
   { name: "Blower motor replacement", kind: "labor", category: "HVAC", unit: "job", keywords: "blower motor", low: 560, high: 800, notes: "1.5–2.5 hrs typical" },
   { name: "Igniter replacement", kind: "labor", category: null, unit: "job", keywords: "", low: 160, high: 240, notes: "1–1.5 hrs typical" },
   { name: "Burner replacement", kind: "labor", category: "Cooking", unit: "job", keywords: "burner", low: 150, high: 240, notes: "1–1.5 hrs typical" },
@@ -197,7 +208,7 @@ export async function seedDemoData(db: Db, orgId: string, userId: string, asOf: 
       }),
     );
 
-    const priceBook: PriceBookEntry[] = [];
+    const priceBook: PriceBookItem[] = [];
     for (const p of PRICE_BOOK) {
       const [row] = await tx
         .insert(schema.priceBookItems)
@@ -209,6 +220,9 @@ export async function seedDemoData(db: Db, orgId: string, userId: string, asOf: 
           unit: p.unit,
           lowCents: dollars(p.low),
           highCents: dollars(p.high),
+          sku: p.sku ?? null,
+          unitCostCents: p.cost === undefined ? null : dollars(p.cost),
+          stockTracked: p.stocked ?? false,
           keywords: p.keywords,
           notes: p.notes ?? "Sample data",
         })
@@ -252,7 +266,18 @@ export async function seedDemoData(db: Db, orgId: string, userId: string, asOf: 
 
     // The field service side: customers over these same sites, technicians, and
     // a few days of work orders and visits pointing at this same equipment.
-    await seedFieldServiceData(tx as Db, orgId, userId, locationIds, [...assetIds.values()], asOf);
+    const work = await seedFieldServiceData(tx as Db, orgId, userId, locationIds, assetIds, priceBook, asOf);
+
+    // Then the paperwork that comes off that work: stock, write-ups, quotes,
+    // sales orders and invoices. Last, because every one of them hangs off a
+    // job, a machine or a part that the two above had to create first.
+    await seedCommerceData(
+      tx as Db,
+      orgId,
+      userId,
+      { locationIds, assets: assetIds, priceBook, work },
+      asOf,
+    );
 
     await tx.insert(schema.auditLog).values({ organizationId: orgId, userId, action: "Loaded the sample company" });
   });
