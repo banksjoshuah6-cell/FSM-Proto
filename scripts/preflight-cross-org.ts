@@ -75,7 +75,14 @@ async function discover(query: (text: string) => Promise<Rows>): Promise<Relatio
 
   const keys = await query(`
     SELECT ch.relname AS child, pa.relname AS parent,
-           (SELECT array_agg(a.attname ORDER BY k.ord)
+           -- ::text, not the bare attname. array_agg over a column of type
+           -- name yields name[], and node-postgres has no parser for
+           -- that type, so it arrives as the raw string
+           -- "{organization_id,customer_id}" and the filter below is called on
+           -- a string. PGlite hands back an array either way, which is how
+           -- this survived until the script was first pointed at a real
+           -- server. text[] is parsed by both.
+           (SELECT array_agg(a.attname::text ORDER BY k.ord)
               FROM unnest(c.conkey) WITH ORDINALITY AS k(attnum, ord)
               JOIN pg_attribute a ON a.attrelid = c.conrelid AND a.attnum = k.attnum) AS child_columns
     FROM pg_constraint c
@@ -91,6 +98,12 @@ async function discover(query: (text: string) => Promise<Rows>): Promise<Relatio
     // The parent must be organization-scoped for the question to mean anything:
     // `users` is global, because one person can work for two contractors.
     if (!hasOrg.has(child) || !hasOrg.has(parent)) continue;
+    // Said out loud rather than trusted, because the one way this has gone
+    // wrong was a driver handing back the array as a string. "not a function"
+    // is a poor way to learn that.
+    if (!Array.isArray(k.child_columns)) {
+      throw new Error(`expected an array of column names for ${child}, got ${typeof k.child_columns}: ${String(k.child_columns)}`);
+    }
     const cols = (k.child_columns as string[]).filter((c) => c !== "organization_id");
     if (cols.length !== 1) continue;
     out.push({ child, column: cols[0], parent, nullable: nullable.get(`${child}.${cols[0]}`) ?? false });
