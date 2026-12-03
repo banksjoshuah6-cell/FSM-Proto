@@ -136,7 +136,7 @@ jobs:
         run: |
           set -o pipefail
           if ! npm run db:preflight 2>&1 | tee preflight.log; then
-            echo "::error title=Cross-organization pre-flight::$(grep -v '^npm ' preflight.log | tr '
-' ' ' | tail -c 1200)"
+            report=$(grep -v '^npm ' preflight.log | awk '{printf "%s | ", $0}' | tail -c 1200)
+            echo "::error title=Cross-organization pre-flight::$report"
             exit 1
           fi
