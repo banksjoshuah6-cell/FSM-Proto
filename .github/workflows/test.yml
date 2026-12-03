@@ -1,0 +1,44 @@
+name: Tests
+
+# Every push to main, and every pull request against any branch.
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+jobs:
+  test:
+    runs-on: ubuntu-latest
+
+    strategy:
+      # Report both versions even when one fails: the point of testing two is to
+      # tell a broken test from a broken Node.
+      fail-fast: false
+      matrix:
+        # Nothing in the repo pins a Node version — no engines field, no .nvmrc —
+        # so these are the versions the dependencies actually ask for. next
+        # wants >=20.9.0 and vitest 5 wants ^22.12.0 || ^24.0.0 || >=26.0.0.
+        #
+        # 24 is the LTS to trust a green run from. 26 is what this project is
+        # developed on, where vitest currently cannot start its test runner at
+        # all — the same failure on a stock config, after a clean npm ci, and on
+        # a test file that imports nothing but vitest. Running both says whether
+        # that is Node 26 or this one machine.
+        node: [24, 26]
+
+    name: node ${{ matrix.node }}
+
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: ${{ matrix.node }}
+          # Keyed on package-lock.json, which is committed.
+          cache: npm
+
+      # ci, not install: it installs exactly the committed lockfile and fails if
+      # package.json and the lockfile disagree, which is what a build should do.
+      - run: npm ci
+
+      - run: npm test
