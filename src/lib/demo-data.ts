@@ -196,17 +196,24 @@ export async function seedDemoData(db: Db, orgId: string, userId: string, asOf: 
   const shift = (iso: string) => addDays(iso, offset);
 
   await db.transaction(async (tx) => {
-    const locationIds = await Promise.all(
-      LOCATIONS.map(async (name) => {
-        const [row] = await tx.insert(schema.locations).values({ organizationId: orgId, name }).onConflictDoNothing().returning({ id: schema.locations.id });
-        if (row) return row.id;
-        const [existing] = await tx
-          .select({ id: schema.locations.id })
-          .from(schema.locations)
-          .where(and(eq(schema.locations.organizationId, orgId), eq(schema.locations.name, name)));
-        return existing.id;
-      }),
-    );
+    // Sequential, not Promise.all. `tx` is one connection, so issuing these
+    // together only queued them inside node-postgres while tripping its
+    // "client.query() while already executing" deprecation — the same warning
+    // refreshSalesOrder was raising. Awaiting each one also fixes the order
+    // these sites are created in, which the pickers sort by.
+    const locationIds: string[] = [];
+    for (const name of LOCATIONS) {
+      const [row] = await tx.insert(schema.locations).values({ organizationId: orgId, name }).onConflictDoNothing().returning({ id: schema.locations.id });
+      if (row) {
+        locationIds.push(row.id);
+        continue;
+      }
+      const [existing] = await tx
+        .select({ id: schema.locations.id })
+        .from(schema.locations)
+        .where(and(eq(schema.locations.organizationId, orgId), eq(schema.locations.name, name)));
+      locationIds.push(existing.id);
+    }
 
     const priceBook: PriceBookItem[] = [];
     for (const p of PRICE_BOOK) {

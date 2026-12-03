@@ -126,12 +126,21 @@ jobs:
       # the node-postgres branch from DATABASE_URL and applies anything pending
       # itself. Several hundred real inserts across most of the schema, so it
       # also exercises the composite foreign keys against a real server.
+      #
+      # --throw-deprecation turns a node-postgres deprecation into a failed step
+      # with a stack trace at the offending call. It is here because of one that
+      # reached production unnoticed: several queries issued at once on a
+      # transaction's single connection, which pg queues today and will drop in
+      # pg 9. A warning in a log is easy to scroll past, and this path — the
+      # seed reaches refreshSalesOrder inside a transaction — is exactly where
+      # it happened, so this is the step that would catch it coming back.
       - name: Seed the sample company through the app's own connection
         run: npm run db:seed
         env:
           DATABASE_URL: ${{ env.PG_URL }}
           SEED_PASSWORD: ci-not-a-real-password
           SEED_TECH_PASSWORD: ci-not-a-real-password
+          NODE_OPTIONS: --throw-deprecation
 
       # Reads pg_constraint to discover the tenancy keys, then looks for a row
       # pointing at another company's data. On a freshly seeded database the
@@ -143,6 +152,7 @@ jobs:
       - name: Cross-organization pre-flight
         env:
           DATABASE_URL: ${{ env.PG_URL }}
+          NODE_OPTIONS: --throw-deprecation
         run: |
           set -o pipefail
           if ! npm run db:preflight 2>&1 | tee preflight.log; then

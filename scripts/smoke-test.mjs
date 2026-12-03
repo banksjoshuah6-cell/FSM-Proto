@@ -102,6 +102,20 @@ async function signInAsOwner() {
   await page.waitForURL(/\/dispatch/);
 }
 
+// First, before anything has signed in. A platform's health checker sends no
+// cookie, so the one thing that must be true of this endpoint is that it
+// answers an anonymous caller — and the one thing that must not be true is that
+// it tells that caller anything about the server.
+await step("health check reports the database is up, with no session", async () => {
+  const res = await page.request.get(`${BASE}/api/health`);
+  if (res.status() !== 200) throw new Error(`expected 200, got ${res.status()}`);
+  const body = await res.json();
+  if (body.status !== "ok" || body.database !== "ok") throw new Error(`unexpected body ${JSON.stringify(body)}`);
+  if (typeof body.ms !== "number") throw new Error("no timing reported");
+  const leaks = JSON.stringify(body).match(/postgres|password|pglite|\.data|@/i);
+  if (leaks) throw new Error(`public response leaks "${leaks[0]}"`);
+});
+
 await step("signed-out visitors are sent to sign-in", async () => {
   await page.goto(`${BASE}/dispatch`);
   await page.waitForURL(/\/login\?next=%2Fdispatch/);

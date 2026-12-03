@@ -137,6 +137,11 @@ interface DraftRow {
  * Safe to call as often as you like: it is keyed on the underlying part and
  * time rows, so finishing a second visit adds that visit's lines rather than
  * duplicating the first visit's.
+ *
+ * `db` is usually a transaction, not the pool. Every caller but one is an
+ * applier in the field sync route, which receives a savepoint and happens to
+ * name its parameter `db` — so the reads below run on one connection, and they
+ * are written one at a time for that reason. See the note on the first of them.
  */
 export async function refreshSalesOrder(db: Db, orgId: string, workOrderId: string): Promise<string | null> {
   const order = await openSalesOrder(db, orgId, workOrderId);
@@ -144,36 +149,42 @@ export async function refreshSalesOrder(db: Db, orgId: string, workOrderId: stri
   if (!order || order.status !== "draft") return order?.id ?? null;
 
   const rates = await rateContext(db, orgId, order.customerId);
-  const [visitRows, book, category] = await Promise.all([
-    db
-      .select({ id: visits.id, seq: visits.seq })
-      .from(visits)
-      .where(and(eq(visits.organizationId, orgId), eq(visits.workOrderId, workOrderId)))
-      .orderBy(asc(visits.seq)),
-    db.select().from(priceBookItems).where(eq(priceBookItems.organizationId, orgId)),
-    // The equipment's category narrows price book matching, the same way the
-    // quote audit uses it.
-    db
-      .select({ category: schema.assets.category })
-      .from(workOrders)
-      .leftJoin(schema.assets, eq(schema.assets.id, workOrders.assetId))
-      .where(and(eq(workOrders.organizationId, orgId), eq(workOrders.id, workOrderId)))
-      .limit(1)
-      .then((rows) => rows[0]?.category ?? ""),
-  ]);
+
+  // One at a time rather than Promise.all, and not as a style preference.
+  //
+  // On a transaction `db` is a single connection, and several queries issued
+  // at once on one connection is not concurrency: node-postgres puts them in a
+  // queue and runs them one after another regardless. The fan-out bought
+  // nothing, and pg deprecated it — "Calling client.query() when the client is
+  // already executing a query is deprecated and will be removed in pg@9.0" —
+  // which is the warning in the production log. In pg 9 the queue goes away, so
+  // this would have stopped being a warning and started being a lost query.
+  const visitRows = await db
+    .select({ id: visits.id, seq: visits.seq })
+    .from(visits)
+    .where(and(eq(visits.organizationId, orgId), eq(visits.workOrderId, workOrderId)))
+    .orderBy(asc(visits.seq));
+  const book = await db.select().from(priceBookItems).where(eq(priceBookItems.organizationId, orgId));
+  // The equipment's category narrows price book matching, the same way the
+  // quote audit uses it.
+  const category = await db
+    .select({ category: schema.assets.category })
+    .from(workOrders)
+    .leftJoin(schema.assets, eq(schema.assets.id, workOrders.assetId))
+    .where(and(eq(workOrders.organizationId, orgId), eq(workOrders.id, workOrderId)))
+    .limit(1)
+    .then((rows) => rows[0]?.category ?? "");
   const visitIds = visitRows.map((v) => v.id);
   if (visitIds.length === 0) return order.id;
 
-  const [parts, entries] = await Promise.all([
-    db
-      .select()
-      .from(visitParts)
-      .where(and(eq(visitParts.organizationId, orgId), inArray(visitParts.visitId, visitIds))),
-    db
-      .select()
-      .from(timeEntries)
-      .where(and(eq(timeEntries.organizationId, orgId), inArray(timeEntries.visitId, visitIds))),
-  ]);
+  const parts = await db
+    .select()
+    .from(visitParts)
+    .where(and(eq(visitParts.organizationId, orgId), inArray(visitParts.visitId, visitIds)));
+  const entries = await db
+    .select()
+    .from(timeEntries)
+    .where(and(eq(timeEntries.organizationId, orgId), inArray(timeEntries.visitId, visitIds)));
 
   const drafts: DraftRow[] = [];
 
@@ -231,13 +242,11 @@ export async function refreshSalesOrder(db: Db, orgId: string, workOrderId: stri
     }
   }
 
-  const [existing, alreadyInvoiced] = await Promise.all([
-    db
-      .select()
-      .from(salesOrderLines)
-      .where(and(eq(salesOrderLines.organizationId, orgId), eq(salesOrderLines.salesOrderId, order.id))),
-    invoicedSources(db, orgId, workOrderId),
-  ]);
+  const existing = await db
+    .select()
+    .from(salesOrderLines)
+    .where(and(eq(salesOrderLines.organizationId, orgId), eq(salesOrderLines.salesOrderId, order.id)));
+  const alreadyInvoiced = await invoicedSources(db, orgId, workOrderId);
 
   let position = 0;
   for (const draft of drafts) {
