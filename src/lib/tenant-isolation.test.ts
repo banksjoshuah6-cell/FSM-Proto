@@ -3,6 +3,7 @@ import { and, eq } from "drizzle-orm";
 import { drizzle } from "drizzle-orm/pglite";
 import { migrate } from "drizzle-orm/pglite/migrator";
 import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
+import type { Db } from "@/db";
 import * as schema from "@/db/schema";
 import { hashSessionToken } from "@/lib/auth/session";
 
@@ -27,9 +28,50 @@ import { hashSessionToken } from "@/lib/auth/session";
 // request scope.
 
 const h = vi.hoisted(() => ({
-  db: null as unknown as ReturnType<typeof drizzle>,
+  db: null as unknown as Db,
   token: "tenant-isolation-test-token",
 }));
+
+/**
+ * Where these tests run.
+ *
+ * PGlite by default: no setup, and the same PostgreSQL engine compiled to
+ * WebAssembly, so the SQL and the constraints behave the same. With
+ * TEST_DATABASE_URL set they run against a real PostgreSQL server over the
+ * wire instead, which is what CI does.
+ *
+ * That second mode is not duplication. Until it existed, the node-postgres
+ * driver in src/db/index.ts and the twenty migrations applied through it had
+ * never once been executed by anything — every check this project had ever
+ * run, including the full browser suite, went through PGlite. Production is
+ * the untested path, and this is what tests it.
+ *
+ * It assumes an empty database: the two companies are seeded with fixed
+ * addresses, so a second run against the same server collides on the users'
+ * unique email. CI gets a fresh container each time.
+ */
+const TEST_DATABASE_URL = process.env.TEST_DATABASE_URL;
+
+async function openTestDatabase(): Promise<{ db: Db; close: () => Promise<void> }> {
+  if (TEST_DATABASE_URL) {
+    const [{ drizzle: drizzlePg }, { migrate: migratePg }, pg] = await Promise.all([
+      import("drizzle-orm/node-postgres"),
+      import("drizzle-orm/node-postgres/migrator"),
+      import("pg"),
+    ]);
+    const pool = new pg.Pool({ connectionString: TEST_DATABASE_URL, max: 4 });
+    const db = drizzlePg({ client: pool, schema });
+    await migratePg(db, { migrationsFolder: "drizzle" });
+    return { db: db as unknown as Db, close: () => pool.end() };
+  }
+
+  const client = new PGlite();
+  const db = drizzle({ client, schema });
+  await migrate(db, { migrationsFolder: "drizzle" });
+  return { db: db as unknown as Db, close: () => client.close() };
+}
+
+let closeDatabase: () => Promise<void> = async () => {};
 
 vi.mock("@/db", async (importOriginal) => ({
   ...(await importOriginal<typeof import("@/db")>()),
@@ -60,7 +102,6 @@ vi.mock("next/navigation", () => ({
   },
 }));
 
-type Db = typeof h.db;
 
 interface Org {
   orgId: string;
@@ -240,8 +281,9 @@ function form(fields: Record<string, string>): FormData {
 }
 
 beforeAll(async () => {
-  h.db = drizzle({ client: new PGlite(), schema });
-  await migrate(h.db, { migrationsFolder: "drizzle" });
+  const opened = await openTestDatabase();
+  h.db = opened.db;
+  closeDatabase = opened.close;
 
   A = await seedOrg(h.db, "alpha");
   B = await seedOrg(h.db, "bravo");
@@ -256,7 +298,7 @@ beforeAll(async () => {
 }, 120_000);
 
 afterAll(async () => {
-  await h.db.$client?.close?.();
+  await closeDatabase();
 });
 
 describe("the four confirmed holes", () => {

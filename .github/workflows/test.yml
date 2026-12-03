@@ -8,6 +8,7 @@ on:
 
 jobs:
   test:
+    name: Types, style and unit tests
     runs-on: ubuntu-latest
 
     steps:
@@ -35,3 +36,97 @@ jobs:
       - run: npm run lint
 
       - run: npm test
+
+  # The production build, which until now had only ever run on one Windows
+  # laptop. Separate from the tests so it runs alongside them rather than after,
+  # and so a red run says which of the two broke.
+  #
+  # No DATABASE_URL, deliberately: every route is server-rendered on demand, so
+  # nothing opens the database at build time. If that ever changes, this job is
+  # where it surfaces.
+  build:
+    name: Production build
+    runs-on: ubuntu-latest
+
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version-file: .nvmrc
+          cache: npm
+
+      - run: npm ci
+
+      - run: npm run build
+
+  # Everything above this point runs against PGlite, the embedded PostgreSQL the
+  # app falls back to when DATABASE_URL is unset. Production is node-postgres
+  # over a socket, and that path — the driver in src/db/index.ts, and the
+  # migrations applied through it — had never been executed by any test, script
+  # or CI job. This job is the one that runs it.
+  #
+  # 16 rather than 15, which is the floor: the composite tenancy keys use
+  # ON DELETE SET NULL (column_list), added in PostgreSQL 15.
+  postgres:
+    name: Migrations and isolation on PostgreSQL 16
+    runs-on: ubuntu-latest
+
+    services:
+      postgres:
+        image: postgres:16
+        env:
+          POSTGRES_USER: postgres
+          POSTGRES_PASSWORD: postgres
+          POSTGRES_DB: brazely_ci
+        ports:
+          - 5432:5432
+        # Steps start as soon as the container starts, which is before the
+        # server inside it accepts connections. Without this the first step
+        # races it.
+        options: >-
+          --health-cmd pg_isready
+          --health-interval 5s
+          --health-timeout 5s
+          --health-retries 10
+
+    env:
+      PG_URL: postgres://postgres:postgres@localhost:5432/brazely_ci
+
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version-file: .nvmrc
+          cache: npm
+
+      - run: npm ci
+
+      # Applies all migrations from 0000 upwards through drizzle's node-postgres
+      # migrator, then runs the 51 tenant-isolation tests against the result. The
+      # database is empty, which these tests assume: they seed two companies at
+      # fixed addresses.
+      - name: Tenant isolation against real PostgreSQL
+        run: npx vitest run src/lib/tenant-isolation.test.ts
+        env:
+          TEST_DATABASE_URL: ${{ env.PG_URL }}
+
+      # The same database, now reached the way the app reaches it: getDb() picks
+      # the node-postgres branch from DATABASE_URL and applies anything pending
+      # itself. Several hundred real inserts across most of the schema, so it
+      # also exercises the composite foreign keys against a real server.
+      - name: Seed the sample company through the app's own connection
+        run: npm run db:seed
+        env:
+          DATABASE_URL: ${{ env.PG_URL }}
+          SEED_PASSWORD: ci-not-a-real-password
+          SEED_TECH_PASSWORD: ci-not-a-real-password
+
+      # Reads pg_constraint to discover the tenancy keys, then looks for a row
+      # pointing at another company's data. On a freshly seeded database the
+      # answer must be none. Without FIX_CROSS_ORG it only ever reports.
+      - name: Cross-organization pre-flight
+        run: npm run db:preflight
+        env:
+          DATABASE_URL: ${{ env.PG_URL }}

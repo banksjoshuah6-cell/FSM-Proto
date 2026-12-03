@@ -107,7 +107,15 @@ try {
   console.log(`› starting a production server on ${PORT} with a fresh database`);
   server = spawn(node, [NEXT_BIN, "start", "-p", String(PORT)], {
     stdio: ["ignore", "pipe", "pipe"],
-    env: { ...process.env, PGLITE_DIR: DATA_DIR, ALLOW_SIGNUP: "true", NODE_ENV: "production" },
+    // ALLOW_EMBEDDED_DB because this is a production build deliberately pointed
+    // at a throwaway database; without it src/db/index.ts refuses to start.
+    env: {
+      ...process.env,
+      PGLITE_DIR: DATA_DIR,
+      ALLOW_SIGNUP: "true",
+      ALLOW_EMBEDDED_DB: "true",
+      NODE_ENV: "production",
+    },
   });
   const serverLog = [];
   const capture = (chunk) => serverLog.push(chunk.toString());
