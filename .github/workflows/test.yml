@@ -12,9 +12,9 @@ jobs:
     runs-on: ubuntu-latest
 
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v5
 
-      - uses: actions/setup-node@v4
+      - uses: actions/setup-node@v5
         with:
           # One place for the Node version, read by CI and by `nvm use` alike,
           # so the two cannot drift. 24 is the LTS, and satisfies what the
@@ -49,9 +49,9 @@ jobs:
     runs-on: ubuntu-latest
 
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v5
 
-      - uses: actions/setup-node@v4
+      - uses: actions/setup-node@v5
         with:
           node-version-file: .nvmrc
           cache: npm
@@ -94,9 +94,9 @@ jobs:
       PG_URL: postgres://postgres:postgres@localhost:5432/brazely_ci
 
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v5
 
-      - uses: actions/setup-node@v4
+      - uses: actions/setup-node@v5
         with:
           node-version-file: .nvmrc
           cache: npm
@@ -126,7 +126,17 @@ jobs:
       # Reads pg_constraint to discover the tenancy keys, then looks for a row
       # pointing at another company's data. On a freshly seeded database the
       # answer must be none. Without FIX_CROSS_ORG it only ever reports.
+      #
+      # Its report is echoed back as an annotation rather than left in the log,
+      # because a cross-organization row is the one finding that needs to be
+      # visible on the pull request itself.
       - name: Cross-organization pre-flight
-        run: npm run db:preflight
         env:
           DATABASE_URL: ${{ env.PG_URL }}
+        run: |
+          set -o pipefail
+          if ! npm run db:preflight 2>&1 | tee preflight.log; then
+            echo "::error title=Cross-organization pre-flight::$(grep -v '^npm ' preflight.log | tr '
+' ' ' | tail -c 1200)"
+            exit 1
+          fi
